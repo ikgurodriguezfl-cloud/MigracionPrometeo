@@ -445,7 +445,7 @@ class InterfazSprint2Tests(unittest.TestCase):
             },
             'Administracion': {
                 'Inicio', 'Conexión', 'Preparación', 'Migración',
-                'Actividad', 'Usuarios', 'Resultados de importación',
+                'Actividad', 'Usuarios y colecciones', 'Resultados de importación',
             },
         }
         for perfil, esperado in perfiles.items():
@@ -454,6 +454,7 @@ class InterfazSprint2Tests(unittest.TestCase):
                 raiz.withdraw()
                 auth = Mock()
                 auth.get_profile.return_value = perfil
+                auth.colecciones_disponibles_conexion.return_value = []
                 auth.get_username.return_value = 'usuario_prueba'
                 app = MigracionApp(
                     raiz, HistorialLotes(Path(carpeta) / 'lotes.json'),
@@ -520,6 +521,7 @@ class InterfazSprint2Tests(unittest.TestCase):
             )
             auth = Mock()
             auth.get_profile.return_value = 'Revision'
+            auth.colecciones_disponibles_conexion.return_value = []
             auth.get_username.return_value = 'revisora'
             raiz = tk.Tk()
             raiz.withdraw()

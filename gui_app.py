@@ -99,7 +99,7 @@ class MigracionApp:
         self.config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json')
         self.config = self.cargar_config()
         self.numero_coleccion = tk.StringVar()
-        self._cargar_coleccion()
+        self._opciones_coleccion = {}
         self.ediciones_dewey = {'Sin confirmar': '', 'Completa': '0', 'Abreviada': '1'}
         self.ruta_framework = self.config.get("framework_koha_csv", "")
         self._exportando = False
@@ -283,7 +283,7 @@ class MigracionApp:
             ('Preparación', self.frame_config, None),
             ('Migración', self.frame_migracion, None),
             ('Actividad', self.frame_log, None),
-            ('Usuarios', self.frame_usuarios, None),
+            ('Usuarios y colecciones', self.frame_usuarios, 'users'),
             ('Resultados de importación', self.frame_koha, 'check'),
         )
         for texto, pantalla, icono in navegacion:
@@ -318,7 +318,6 @@ class MigracionApp:
             'Configuración': 'settings',
             'Migración': 'play',
             'Actividad': 'activity',
-            'Usuarios': 'users',
             'Resultados de importación': 'check',
         }.get(texto, 'file')
         simbolo = crear_icono(
@@ -508,7 +507,7 @@ class MigracionApp:
             self.frame_koha.sincronizar_lote_activo()
         if pantalla is self.frame_usuarios:
             self._actualizar_listas_usuarios()
-        if pantalla is self.frame_conexion and self.perfil_usuario != 'Administracion':
+        if pantalla is self.frame_conexion:
             self._cargar_coleccion()
         self.pagina_actual = pantalla
         pantalla.tkraise()
@@ -724,9 +723,12 @@ class MigracionApp:
 
         ttk.Label(lbl_mysql, text='Número de colección', style='Field.TLabel').grid(
             row=5, column=0, sticky='w', padx=4, pady=ESPACIO_S)
-        ttk.Entry(lbl_mysql, textvariable=self.numero_coleccion, width=14,
-                  state='normal' if self.perfil_usuario == 'Administracion' else 'readonly').grid(
-            row=5, column=1, sticky='ew', padx=(0, 14))
+        self.selector_coleccion = ttk.Combobox(lbl_mysql, textvariable=self.numero_coleccion, width=14,
+                                              state='readonly', postcommand=self._cargar_coleccion)
+        self.selector_coleccion.grid(row=5, column=1, sticky='ew', padx=(0, 14))
+        self.aviso_coleccion = ttk.Label(lbl_mysql, style='CardHint.TLabel', wraplength=230)
+        self.aviso_coleccion.grid(row=5, column=2, columnspan=2, sticky='w')
+        self._cargar_coleccion()
         acciones = ttk.Frame(f, style='App.TFrame')
         acciones.pack(fill='x', pady=(ESPACIO_M, 0))
         ttk.Button(acciones, text='Guardar configuración', style='Secondary.TButton',
@@ -1029,8 +1031,20 @@ class MigracionApp:
         return cargar_framework(getattr(self, 'ruta_framework', ''))
 
     def _cargar_coleccion(self):
-        coleccion = self._coleccion_sesion()
-        self.numero_coleccion.set(coleccion.get('numero') if coleccion else '')
+        guardada = self.config.get('colecciones_conexion', {}).get(self.usuario_nombre, {}).get('id')
+        elegida = self._opciones_coleccion.get(self.numero_coleccion.get(), guardada)
+        filas = self.auth_service.colecciones_disponibles_conexion(self.session_token) if self.auth_service else []
+        self._opciones_coleccion = {fila['numero']: fila['id'] for fila in filas}
+        self.selector_coleccion.configure(values=list(self._opciones_coleccion))
+        numero = next((n for n, clave in self._opciones_coleccion.items() if clave == elegida), '')
+        if len(filas) == 1:
+            numero = filas[0]['numero']
+        self.numero_coleccion.set(numero)
+        aviso = ''
+        if not filas:
+            aviso = ('Crea una colección en Usuarios y colecciones.' if self.perfil_usuario == 'Administracion'
+                     else 'Solicita al administrador que te asigne una colección.')
+        self.aviso_coleccion.configure(text=aviso)
 
     def _coleccion_sesion(self):
         preferencia = self.config.get('colecciones_conexion', {}).get(self.usuario_nombre, {})
@@ -1495,8 +1509,8 @@ class MigracionApp:
         f = self.frame_usuarios
         f.configure(padding=(ESPACIO_L, ESPACIO_M, ESPACIO_L, ESPACIO_XL))
         self._encabezado_pagina(
-            f, 'Gestión de usuarios',
-            'Crea cuentas y asigna el perfil necesario para cada tarea.',
+            f, 'Usuarios y colecciones',
+            'Crea colecciones y cuentas. Asigna a cada usuario su colección y perfil de acceso.',
             icono='users',
         )
         pestanas = ttk.Notebook(f, style='Revision.TNotebook')

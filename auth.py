@@ -91,6 +91,14 @@ class AuthenticationService:
         with self._connect() as db:
             return [dict(row) for row in db.execute('SELECT id, numero FROM colecciones ORDER BY length(numero), numero')]
 
+    def colecciones_disponibles_conexion(self, token):
+        usuario = self.get_username(token)
+        with self._connect() as db:
+            return [dict(row) for row in db.execute(
+                'SELECT c.id, c.numero FROM colecciones c JOIN users u ON u.username=? '
+                'WHERE c.id=u.coleccion_id OR (u.coleccion_id IS NULL AND ?) '
+                'ORDER BY length(c.numero), c.numero', (usuario, self.is_admin(token)))]
+
     def usuarios_colecciones(self, token):
         self.require_admin(token)
         with self._connect() as db:
@@ -133,9 +141,11 @@ class AuthenticationService:
         if numero is None:
             fila = db.execute('SELECT id, numero FROM colecciones WHERE id=?', (guardada,)).fetchone()
             return dict(fila) if fila else None
+        if not str(numero).strip():
+            raise AvisoUsuario('Selecciona una colección en Conexión.')
         fila = db.execute('SELECT id, numero FROM colecciones WHERE numero=?', (self._numero(numero),)).fetchone()
         if not fila:
-            raise AvisoUsuario('Registra primero esa colección en la sección Usuarios.')
+            raise AvisoUsuario('Registra primero esa colección en Usuarios y colecciones.')
         return dict(fila)
 
     def create_user(self, username: str, password: str, role: str = 'Ejecucion', *, coleccion_id=None):

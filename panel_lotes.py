@@ -3094,7 +3094,7 @@ class PanelLotes(ttk.Frame):
 
     def _guardar_informe(self, lote, demostracion, *, informe=None, pdf=False):
         extension = '.pdf' if pdf else '.html'
-        formatos = [('Informe institucional PDF', '*.pdf'), ('Informe institucional HTML', '*.html')]
+        formatos = [('Informe imprimible PDF con anexo', '*.pdf'), ('Informe y detalle por ficha HTML', '*.html')]
         ruta = filedialog.asksaveasfilename(
             parent=self, title='Guardar informe de revisión' if pdf else 'Guardar reporte del lote',
             initialfile=f'{"EJEMPLO_" if demostracion else "Informe_"}{lote.id}{extension}',

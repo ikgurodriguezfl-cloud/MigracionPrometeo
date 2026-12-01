@@ -4,6 +4,7 @@ import html
 import os
 from collections import Counter
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
 
 from lotes import ESTADOS, ETAPAS
@@ -121,13 +122,58 @@ def titulo_informe(lote):
     return 'Informe de revisión bibliográfica' if lote.revision_confirmada_en else 'Informe de migración bibliográfica'
 
 
-def balance_revision(lote, revision):
-    estados = Counter(f['estado'] for f in revision['fichas'].values())
-    return (('Procesadas', lote.procesados), ('Válidas', estados['Válida']),
-            ('Con errores', estados['Con errores']), ('Con advertencias', estados['Con advertencias']))
+def secciones_para_imprimir(lote, filas, traza, revision):
+    yield 'Datos del lote', (), [
+        ('Archivo de origen', os.path.basename(lote.fuente)),
+        ('Estado', ESTADOS[lote.estado]),
+        ('Responsable de la migración', lote.usuario or 'Sin registrar'),
+        ('Revisión confirmada por', lote.revision_confirmada_por or 'Pendiente'),
+        ('Fecha de confirmación', lote.revision_confirmada_en or 'Pendiente'),
+    ]
+    yield 'Resultado de la migración', ('Procesadas', 'Convertidas', 'Omitidas', 'Rechazadas', 'Ejemplares'), [
+        (lote.procesados, lote.correctos, lote.omitidos, lote.errores, lote.ejemplares)]
+    motivos = Counter()
+    if revision is not None:
+        estados = Counter(f['estado'] for f in revision['fichas'].values())
+        yield 'Validación MARC21 al confirmar', ('Válidas', 'Con errores', 'Con advertencias'), [
+            (estados['Válida'], estados['Con errores'], estados['Con advertencias'])]
+        for ficha in revision['fichas'].values():
+            motivos.update(ficha['incidencias'])
+        titulo = 'Incidencias al confirmar'
+    elif traza:
+        for fila in filas:
+            if fila['estado'] != 'Omitida':
+                motivos.update(fila['motivos'])
+        titulo = 'Motivos registrados al migrar'
+    else:
+        motivos.update(i['mensaje'] for i in lote.incidencias)
+        titulo = 'Muestra de incidencias del historial'
+
+    frecuentes = motivos.most_common(5)
+    resumen = []
+    for motivo, cantidad in frecuentes:
+        texto = ' '.join(motivo.split())
+        resumen.append((texto if len(texto) <= 150 else texto[:149] + '…', cantidad))
+    if len(motivos) > len(frecuentes):
+        restantes = sum(motivos.values()) - sum(n for _, n in frecuentes)
+        resumen.append((f'Otros motivos ({len(motivos) - len(frecuentes)})', restantes))
+    yield titulo, ('Motivo', 'Ocurrencias'), resumen
+    if revision is not None:
+        decisiones = Counter(c['estado'] for c in revision['correcciones'])
+        yield 'Correcciones y observaciones', ('Aprobadas', 'Rechazadas', 'Pendientes', 'Observaciones'), [
+            (decisiones['APROBADA'], decisiones['RECHAZADA'], decisiones['PENDIENTE'], len(revision['observaciones']))]
 
 
-def generar_html(lote, demostracion, filas, traza, revision):
+def _tabla_html(titulo, columnas, datos):
+    if not datos:
+        return f'<h2>{titulo}</h2><p>Sin registros.</p>'
+    cabecera = ('<thead><tr>' + ''.join(f'<th>{c}</th>' for c in columnas) + '</tr></thead>') if columnas else ''
+    cuerpo = ''.join('<tr>' + ''.join(f'<td>{_esc(v)}</td>' for v in fila) + '</tr>' for fila in datos)
+    clase = ' class="motivos"' if columnas == ('Motivo', 'Ocurrencias') else ''
+    return f'<h2>{titulo}</h2><table{clase}>{cabecera}<tbody>{cuerpo}</tbody></table>'
+
+
+def generar_html(lote, demostracion, filas, traza, revision, *, generado_en=None):
     logos = ''.join(f'<img src="{_imagen_incrustada(n)}" alt="{_esc(t)}">' for n, t in LOGOS)
     titulo = titulo_informe(lote)
     partes = [f'''<!doctype html><html lang="es"><head><meta charset="utf-8">
@@ -143,26 +189,17 @@ h2 {{ font-size:14pt; margin:22px 0 6px; }} h3 {{ font-size:11pt; margin:0 0 4px
 table {{ width:100%; border-collapse:collapse; table-layout:fixed; }} td,th {{ text-align:left; padding:5px 8px; vertical-align:top; overflow-wrap:anywhere; }}
 th {{ background:#f2e6eb; }} td {{ border-bottom:1px solid #e1dbdd; }} tbody tr:nth-child(even) {{ background:#f7f6f5; }}
 article {{ padding:9px 0; border-top:1px solid #ccbfc4; overflow-wrap:anywhere; }} article p {{ margin:2px 0; }}
-footer {{ margin-top:24px; color:#544b50; }} @media print {{ body {{ padding:0; }} thead {{ display:table-header-group; }} }}
+table.motivos th:first-child {{ width:80%; }} details {{ margin-top:22px; }} summary {{ cursor:pointer; color:#61122e; font-weight:bold; }}
+footer {{ margin-top:24px; color:#544b50; }} @media print {{ body {{ padding:0; }} thead {{ display:table-header-group; }}
+details {{ display:none; }} h2 {{ margin-top:12px; }} th,td {{ padding:3px 6px; }} }}
 </style></head><body><header>{logos}</header><main><h1>{titulo}</h1>
 <p><b>{_esc(lote.id)}</b> · Colección {_esc(lote.numero_coleccion or 'sin registrar')}<br>
-Generado el {_esc(datetime.now().astimezone().isoformat(timespec='seconds'))}</p>''']
+Generado el {_esc(generado_en or datetime.now().astimezone().isoformat(timespec='seconds'))}</p>''']
     if demostracion:
         partes.append('<p><b>Informe de demostración</b></p>')
-    if revision is not None:
-        balance = balance_revision(lote, revision)
-        partes.append('<h2>Validación MARC21 al confirmar</h2><table><thead><tr>'
-                      + ''.join(f'<th>{k}</th>' for k, _ in balance) + '</tr></thead><tbody><tr>'
-                      + ''.join(f'<td>{v:,}</td>' for _, v in balance) + '</tr></tbody></table>')
-        partes.append(f'<p>Se revisaron {lote.correctos:,} fichas convertidas.</p>')
-    for nombre, columnas, datos in secciones(lote, filas, traza, revision):
-        partes.append(f'<h2>{nombre}</h2>')
-        if datos:
-            partes.append('<table><thead><tr>' + ''.join(f'<th>{c}</th>' for c in columnas) + '</tr></thead><tbody>')
-            partes.extend('<tr>' + ''.join(f'<td>{_esc(v)}</td>' for v in fila) + '</tr>' for fila in datos)
-            partes.append('</tbody></table>')
-        else:
-            partes.append('<p>Sin registros.</p>')
+    partes.extend(_tabla_html(*seccion) for seccion in secciones_para_imprimir(lote, filas, traza, revision))
+    partes.append('<details><summary>Consultar el detalle completo del lote y sus fichas</summary>')
+    partes.extend(_tabla_html(*seccion) for seccion in secciones(lote, filas, traza, revision))
     partes.append('<h2>5. Detalle de fichas procesadas</h2>')
     for fila in filas:
         nombre, datos = detalle_ficha(fila, revision)
@@ -171,17 +208,18 @@ Generado el {_esc(datetime.now().astimezone().isoformat(timespec='seconds'))}</p
         partes.append('</article>')
     if not filas:
         partes.append('<p>Sin detalle disponible.</p>')
-    return ''.join(partes) + '</main><footer>NexoMARC · Historial de migración y revisión</footer></body></html>'
+    return ''.join(partes) + '</details></main><footer>NexoMARC · Historial de migración y revisión</footer></body></html>'
 
 
 def generar_pdf(ruta, lote, demostracion, filas, traza, revision):
+    from pypdf import PdfWriter
     from reportlab.lib import colors
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import CondPageBreak, Image, LongTable, Paragraph, SimpleDocTemplate, Table, TableStyle
+    from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Table, TableStyle
     from reportlab import rl_config
 
     fuentes = Path(os.environ.get('WINDIR', '')) / 'Fonts'
@@ -192,15 +230,16 @@ def generar_pdf(ruta, lote, demostracion, filas, traza, revision):
                 fuente = next(Path(d) / respaldo for d in rl_config.TTFSearchPath if (Path(d) / respaldo).is_file())
             pdfmetrics.registerFont(TTFont(nombre, str(fuente)))
     tinta, guinda = '#252334', '#711232'
-    doc = SimpleDocTemplate(str(ruta), pagesize=A4, leftMargin=18*mm, rightMargin=18*mm,
+    paginas = BytesIO()
+    generado_en = datetime.now().astimezone().isoformat(timespec='seconds')
+    doc = SimpleDocTemplate(paginas, pagesize=A4, leftMargin=18*mm, rightMargin=18*mm,
                             topMargin=17*mm, bottomMargin=19*mm, title=titulo_informe(lote), author='NexoMARC')
     ancho = doc.width - 12  # Padding interno del marco de Platypus.
     normal = ParagraphStyle('Cuerpo', fontName='Nexo', fontSize=9, leading=13, textColor=tinta, splitLongWords=1)
     negrita = ParagraphStyle('Etiqueta', parent=normal, fontName='NexoBold')
     seccion = ParagraphStyle('Sección', parent=negrita, textColor=guinda, fontSize=14, leading=17,
-                             spaceBefore=13, spaceAfter=6)
+                             spaceBefore=10, spaceAfter=4, keepWithNext=True)
     cabecera = ParagraphStyle('Título', parent=seccion, fontSize=22, leading=26, spaceAfter=8)
-    rotulo = ParagraphStyle('Ficha', parent=negrita, textColor=guinda, spaceBefore=9, spaceAfter=3, keepWithNext=True)
     recursos = Path(__file__).parent / 'assets'
     logos = [Image(str(recursos / n), width=43*mm, height=16*mm, kind='proportional') for n, _ in LOGOS]
     marca = Table([logos], colWidths=[ancho/3]*3, style=[
@@ -208,40 +247,31 @@ def generar_pdf(ruta, lote, demostracion, filas, traza, revision):
         ('LINEBELOW',(0,0),(-1,0),1.4,colors.HexColor(guinda)), ('BOTTOMPADDING',(0,0),(-1,0),8)])
     historia = [marca, Paragraph(titulo_informe(lote), cabecera),
                 Paragraph(f'{_esc(lote.id)} · Colección {_esc(lote.numero_coleccion or "sin registrar")}', negrita),
-                Paragraph('Generado el ' + _esc(datetime.now().astimezone().isoformat(timespec='seconds')), normal)]
+                Paragraph('Generado el ' + _esc(generado_en), normal)]
     if demostracion:
         historia.append(Paragraph('Informe de demostración', negrita))
-    if revision is not None:
-        balance = balance_revision(lote, revision)
-        valor = ParagraphStyle('Cantidad', parent=negrita, textColor=guinda, fontSize=16, leading=19)
-        historia.extend([Paragraph('Validación MARC21 al confirmar', seccion),
-                         Table([[Paragraph(k, normal) for k, _ in balance],
-                                [Paragraph(f'{v:,}', valor) for _, v in balance]],
-                               colWidths=[ancho/4]*4, style=[
-                                   ('BACKGROUND',(0,0),(-1,-1),colors.HexColor('#f5eef1')),
-                                   ('LINEBEFORE',(1,0),(-1,-1),.5,colors.white)]),
-                         Paragraph(f'Se revisaron {lote.correctos:,} fichas convertidas.', normal)])
-    for nombre, columnas, datos in secciones(lote, filas, traza, revision):
-        historia.append(CondPageBreak(33*mm))
+    for nombre, columnas, datos in secciones_para_imprimir(lote, filas, traza, revision):
         historia.append(Paragraph(nombre, seccion))
         if not datos:
             historia.append(Paragraph('Sin registros.', normal))
             continue
-        tabla = [[Paragraph(c, negrita) for c in columnas]]
+        tabla = [[Paragraph(c, negrita) for c in columnas]] if columnas else []
         tabla.extend([Paragraph(_esc(v), normal) for v in fila] for fila in datos)
-        proporciones = {2:(.37,.63), 3:(.14,.27,.59), 4:(.22,.18,.30,.30)}[len(columnas)]
-        historia.append(LongTable(tabla, colWidths=[ancho*p for p in proporciones], repeatRows=1, splitInRow=1,
-            style=TableStyle([('VALIGN',(0,0),(-1,-1),'TOP'), ('BACKGROUND',(0,0),(-1,0),colors.HexColor('#eee2e7')),
-                ('ROWBACKGROUNDS',(0,1),(-1,-1),(colors.white, colors.HexColor('#f7f6f5'))),
-                ('LINEBELOW',(0,0),(-1,0),.5,colors.HexColor('#ad8796'))])))
-    historia.append(Paragraph('5. Detalle de fichas procesadas', seccion))
-    for fila in filas:
-        nombre, datos = detalle_ficha(fila, revision)
-        historia.append(Paragraph(_esc(nombre), rotulo))
-        for etiqueta, valor in datos:
-            historia.append(Paragraph(f'<font name="NexoBold">{etiqueta}</font> · {_esc(valor)}', normal))
-    if not filas:
-        historia.append(Paragraph('Sin detalle disponible.', normal))
+        if not columnas:
+            anchos = [ancho*.38, ancho*.62]
+        elif len(columnas) == 2:
+            anchos = [ancho*.81, ancho*.19]
+        else:
+            anchos = [ancho/len(columnas)] * len(columnas)
+        estilo = [('VALIGN',(0,0),(-1,-1),'TOP'),
+                  ('ROWBACKGROUNDS',(0,0),(-1,-1),(colors.white, colors.HexColor('#f7f6f5'))),
+                  ('TOPPADDING',(0,0),(-1,-1),2), ('BOTTOMPADDING',(0,0),(-1,-1),2)]
+        if columnas:
+            estilo.append(('BACKGROUND',(0,0),(-1,0),colors.HexColor('#eee2e7')))
+        historia.append(Table(tabla, colWidths=anchos, repeatRows=int(bool(columnas)),
+                              splitInRow=1, style=TableStyle(estilo)))
+    historia.append(Paragraph('El anexo HTML adjunto contiene la actividad, las decisiones y el detalle por ficha.',
+                              ParagraphStyle('Anexo', parent=normal, spaceBefore=9)))
 
     def pie(canvas, documento):
         canvas.saveState()
@@ -252,3 +282,7 @@ def generar_pdf(ruta, lote, demostracion, filas, traza, revision):
         canvas.drawRightString(A4[0]-doc.rightMargin, 10*mm, f'Página {documento.page}')
         canvas.restoreState()
     doc.build(historia, onFirstPage=pie, onLaterPages=pie)
+    with PdfWriter(clone_from=paginas) as pdf:
+        anexo = generar_html(lote, demostracion, filas, traza, revision, generado_en=generado_en)
+        pdf.add_attachment('detalle-del-lote.html', anexo.encode('utf-8'))
+        pdf.write(ruta)

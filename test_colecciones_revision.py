@@ -8,6 +8,7 @@ from tkinter import ttk
 import unittest
 from unittest.mock import Mock, patch
 
+from pypdf import PdfReader
 from auth import AuthenticationService
 from gui_app import MigracionApp
 from lotes import HistorialLotes, Lote
@@ -58,6 +59,8 @@ class ColeccionesRevisionTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.auth.asignar_coleccion(ana, 'anterior', self.clave)
         app = self.aplicacion()
+        self.assertEqual(str(app.selector_coleccion['state']), 'readonly')
+        self.assertEqual(app.selector_coleccion['values'], ('14',))
         app._navegar(app.frame_usuarios)
         with patch('gui_app.simpledialog.askstring', return_value='33'):
             pulsar(app.frame_usuarios, 'Crear colección')
@@ -67,7 +70,12 @@ class ColeccionesRevisionTests(unittest.TestCase):
         pulsar(app.frame_usuarios, 'Asignar colección')
         self.assertEqual(next(u['numero'] for u in self.auth.usuarios_colecciones(self.admin)
                               if u['username'] == 'anterior'), '14')
-        app.numero_coleccion.set('33')
+        app._navegar(app.frame_conexion)
+        self.assertEqual(app.selector_coleccion['values'], ('14', '33'))
+        app.selector_coleccion.current(1)
+        app._navegar(app.frame_usuarios)
+        app._navegar(app.frame_conexion)
+        self.assertEqual(app.selector_coleccion.get(), '33')
         with patch('gui_app.messagebox.showinfo'):
             app._guardar_config()
         config = json.loads(Path(app.config_path).read_text('utf8'))
@@ -80,13 +88,41 @@ class ColeccionesRevisionTests(unittest.TestCase):
             nueva = MigracionApp(root, self.historial, reiniciada, token)
             self.addCleanup(nueva.cerrar)
             self.assertEqual(nueva.numero_coleccion.get(), '33')
-            self.assertEqual(self.aplicacion(ana).numero_coleccion.get(), '14')
+            operadora = self.aplicacion(ana)
+            self.assertEqual(operadora.selector_coleccion['values'], ('14',))
+            self.assertEqual(operadora.numero_coleccion.get(), '14')
         with self.assertRaisesRegex(ValueError, 'coincidir'):
             self.auth.coleccion_conexion(ana, numero='33')
         self.auth.guardar_coleccion(self.admin, '19', self.clave)
         self.assertEqual(self.auth.coleccion_conexion(ana)['numero'], '19')
         self.auth.asignar_coleccion(self.admin, 'ana', config['colecciones_conexion']['admin']['id'])
         self.assertEqual(self.auth.coleccion_conexion(ana)['numero'], '33')
+        operadora._navegar(operadora.frame_conexion)
+        self.assertEqual(operadora.selector_coleccion['values'], ('33',))
+        self.auth.asignar_coleccion(self.admin, 'admin', self.clave)
+        app._navegar(app.frame_conexion)
+        self.assertEqual(app.selector_coleccion['values'], ('19',))
+
+    def test_pdf_imprime_resumen_y_conserva_las_500_fichas_en_su_anexo(self):
+        filas = [dict(id=i, estado='Convertida', referencia=f'Ficha {i}', titulo=f'Título de prueba {i}',
+                      motivos=['Aviso inicial']) for i in range(1, 501)]
+        lote = Lote('LOTE-500', 'copia.mdb', 500, 500, correctos=500, numero_coleccion='33',
+                    resultados=filas, revision_confirmada_por='ana', revision_confirmada_en='2026-11-30T12:00:00+00:00')
+        fichas = {str(i): {'estado': 'Con advertencias', 'incidencias': ['Falta ISBN', f'Otro motivo {i}']}
+                  for i in range(1, 501)}
+        revision = {'fichas': fichas, 'correcciones': [], 'observaciones': []}
+        ruta = self.base / 'imprimible.pdf'
+        escribir_reporte_lote(ruta, lote, revision=revision)
+        pdf = PdfReader(ruta)
+        self.assertEqual(len(pdf.pages), 1)
+        impreso = pdf.pages[0].extract_text()
+        self.assertEqual(impreso.count('Falta ISBN'), 1)
+        self.assertIn('Otros motivos (496)', impreso)
+        self.assertNotIn('Título de prueba 500', impreso)
+        anexo = pdf.attachments['detalle-del-lote.html'][0].decode('utf-8')
+        self.assertEqual(anexo.count('<article>'), 500)
+        self.assertIn('Título de prueba 500', anexo)
+        self.assertIn('Otro motivo 500', anexo)
 
     def test_informe_congelado_sobrevive_renumeracion_y_cambio_de_asignacion(self):
         coleccion = self.auth.coleccion_conexion(self.admin, numero='14')
