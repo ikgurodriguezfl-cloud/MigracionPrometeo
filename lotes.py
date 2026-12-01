@@ -11,7 +11,6 @@ import sqlite3
 import tempfile
 from threading import RLock
 from typing import Optional
-from uuid import uuid4
 
 
 ESTADOS = {
@@ -45,6 +44,16 @@ def ruta_historial():
     return base / 'PrometeoMigrator' / 'lotes.json'
 
 
+def _nuevo_id_lote(lotes):
+    prefijo = f'L-{datetime.now():%Y-%m-%d}-'
+    consecutivos = [
+        int(lote.id[len(prefijo):])
+        for lote in lotes
+        if lote.id.startswith(prefijo) and lote.id[len(prefijo):].isdigit()
+    ]
+    return f'{prefijo}{max(consecutivos, default=0) + 1:03d}'
+
+
 @dataclass
 class Lote:
     id: str
@@ -72,6 +81,8 @@ class Lote:
     omitir_existentes: bool = True
     iniciado_en: Optional[str] = None
     bloqueos_marc: Optional[int] = None  # Fichas convertidas con errores MARC en el momento de migrar.
+    revision_confirmada_en: Optional[str] = None
+    revision_confirmada_por: Optional[str] = None
 
     @property
     def procesados(self):
@@ -148,6 +159,18 @@ class Lote:
                 raise ValueError('Las fechas del lote requieren zona horaria.')
         if self.iniciado_en is not None and datetime.fromisoformat(self.iniciado_en).tzinfo is None:
             raise ValueError('La fecha de ejecución requiere zona horaria.')
+        if self.revision_confirmada_en is not None:
+            if (not isinstance(self.revision_confirmada_en, str)
+                    or datetime.fromisoformat(self.revision_confirmada_en).tzinfo is None):
+                raise ValueError('La fecha de revisión requiere zona horaria.')
+            if (not isinstance(self.revision_confirmada_por, str)
+                    or not self.revision_confirmada_por.strip()):
+                raise ValueError('La persona que confirmó la revisión no es válida.')
+            if (self.estado not in ('concluido', 'con_incidencias')
+                    or self.pendientes or not self.correctos):
+                raise ValueError('Solo se puede confirmar la revisión de un lote terminado.')
+        elif self.revision_confirmada_por is not None:
+            raise ValueError('Falta la fecha de confirmación de la revisión.')
         for campo, claves in (('incidencias', {'referencia', 'mensaje'}), ('actividad', {'fecha', 'mensaje'})):
             elementos = getattr(self, campo)
             if (not isinstance(elementos, list) or len(elementos) > 100
@@ -177,12 +200,20 @@ def acciones_lote(lote, ocupado=False, fuente_validada=False, destino_coincide=F
         'reprocesar': bool(
             real and not ocupado
             and lote.estado in ('concluido', 'con_incidencias', 'detenido')
+            and bool(lote.pendientes or lote.errores or lote.bloqueos_marc)
         ),
         'resumen': bool(lote and lote.estado in ('concluido', 'con_incidencias', 'detenido')),
         'incidencias': bool(lote and (lote.errores or lote.incidencias)),
         'revision': bool(real and not ocupado and destino_coincide and lote.correctos),
+        'confirmar_revision': bool(
+            real and not ocupado and destino_coincide
+            and lote.estado in ('concluido', 'con_incidencias')
+            and not lote.pendientes and lote.correctos
+            and not lote.revision_confirmada_en
+        ),
         'exportar': bool(real and not ocupado and destino_coincide and lote.estado in ('concluido', 'con_incidencias')
                          and not lote.pendientes and lote.correctos
+                         and lote.revision_confirmada_en
                          and not any(i['referencia'] == 'Ejecución' for i in lote.incidencias)),
         'detener': bool(activo and not detencion_solicitada),
         'detencion_solicitada': bool(activo and detencion_solicitada),
@@ -430,7 +461,7 @@ class HistorialLotes:
             lote = next((item for item in reversed(self._lotes)
                          if item.fuente == fuente and item.estado == 'en_espera'), None)
             if lote is None:
-                lote = Lote(f'LOTE-{datetime.now():%Y%m%d}-{uuid4().hex[:8].upper()}', fuente, total, total)
+                lote = Lote(_nuevo_id_lote(self._lotes), fuente, total, total)
                 lote.evento('Respaldo validado. Lote recibido y en espera de ejecución.')
             else:
                 lote = copy.deepcopy(lote)
@@ -458,7 +489,7 @@ class HistorialLotes:
                 raise ValueError('El alcance del lote original no es válido para reprocesar.')
 
             nuevo = Lote(
-                f'LOTE-{datetime.now():%Y%m%d}-{uuid4().hex[:8].upper()}',
+                _nuevo_id_lote(self._lotes),
                 origen.fuente, total, origen.total_objetivo,
                 lote_origen=origen.id,
             )
@@ -473,7 +504,8 @@ class HistorialLotes:
         permitidos = {'estado', 'etapa', 'total_objetivo', 'destino', 'version_mapeo',
                       'huella_mapeo', 'correctos', 'omitidos', 'errores', 'ejemplares',
                       'fichas_correctas', 'incidencias', 'resultados', 'usuario',
-                      'omitir_existentes', 'iniciado_en', 'bloqueos_marc'}
+                      'omitir_existentes', 'iniciado_en', 'bloqueos_marc',
+                      'revision_confirmada_en', 'revision_confirmada_por'}
         mensaje = cambios.pop('evento', None)
         if set(cambios) - permitidos:
             raise ValueError('Se intentó cambiar un campo no permitido del lote.')
@@ -484,6 +516,14 @@ class HistorialLotes:
             lote = copy.deepcopy(anterior)
             for campo, valor in cambios.items():
                 setattr(lote, campo, copy.deepcopy(valor))
+            if set(cambios).intersection({
+                    'estado', 'etapa', 'total_objetivo', 'destino', 'version_mapeo',
+                    'huella_mapeo', 'correctos', 'omitidos', 'errores', 'ejemplares',
+                    'fichas_correctas', 'incidencias', 'resultados', 'iniciado_en',
+                    'bloqueos_marc',
+            }):
+                lote.revision_confirmada_en = None
+                lote.revision_confirmada_por = None
             if mensaje:
                 lote.evento(mensaje)
             else:

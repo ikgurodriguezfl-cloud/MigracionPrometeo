@@ -82,20 +82,45 @@ class AuthenticationTests(unittest.TestCase):
         token_admin = self.service.authenticate('admin', 'correcta-123')
         self.assertEqual(self.service.get_profile(token_admin), 'Administracion')
 
-    def test_administracion_agrega_gestion_de_usuarios_y_aprobacion_propia(self):
-        exclusivos = {'gestionar_usuarios', 'aprobar_correccion_propia'}
-        operaciones = set(MATRIZ_PERMISOS) - exclusivos
+    def test_perfiles_separan_ejecucion_revision_y_aprobacion(self):
+        migracion = {
+            'iniciar_nueva_migracion', 'validar_access', 'validar_mysql',
+            'editar_configuracion', 'iniciar_conversion', 'detener_conversion',
+            'reprocesar_lote',
+        }
+        revision = {
+            'revision_muestra', 'registrar_observacion', 'proponer_correccion',
+        }
+        aprobacion = {
+            'aprobar_correccion', 'rechazar_correccion', 'aprobar_exportacion',
+        }
 
-        for operacion in operaciones:
+        for operacion in migracion:
             with self.subTest(operacion=operacion):
-                self.assertEqual(
-                    tiene_permiso('Aprobacion', operacion),
-                    tiene_permiso('Administracion', operacion),
-                )
+                self.assertTrue(tiene_permiso('Ejecucion', operacion))
+                self.assertTrue(tiene_permiso('Administracion', operacion))
+                self.assertFalse(tiene_permiso('Revision', operacion))
+                self.assertFalse(tiene_permiso('Aprobacion', operacion))
 
-        for operacion in exclusivos:
-            self.assertFalse(tiene_permiso('Aprobacion', operacion))
-            self.assertTrue(tiene_permiso('Administracion', operacion))
+        for operacion in revision:
+            with self.subTest(operacion=operacion):
+                self.assertFalse(tiene_permiso('Ejecucion', operacion))
+                for perfil in ('Revision', 'Aprobacion', 'Administracion'):
+                    self.assertTrue(tiene_permiso(perfil, operacion))
+
+        for operacion in aprobacion:
+            with self.subTest(operacion=operacion):
+                for perfil in ('Ejecucion', 'Revision'):
+                    self.assertFalse(tiene_permiso(perfil, operacion))
+                for perfil in ('Aprobacion', 'Administracion'):
+                    self.assertTrue(tiene_permiso(perfil, operacion))
+
+    def test_administracion_agrega_gestion_de_usuarios_y_aprobacion_propia(self):
+        for operacion in ('gestionar_usuarios', 'aprobar_correccion_propia'):
+            with self.subTest(operacion=operacion):
+                for perfil in ('Ejecucion', 'Revision', 'Aprobacion'):
+                    self.assertFalse(tiene_permiso(perfil, operacion))
+                self.assertTrue(tiene_permiso('Administracion', operacion))
 
     def test_ejecucion_revision_y_aprobacion_pueden_ver_incidencias_y_reportes(self):
         for perfil in ('Ejecucion', 'Revision', 'Aprobacion', 'Administracion'):

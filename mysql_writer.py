@@ -232,6 +232,31 @@ class MySQLWriter:
                 self.conn.commit()
             return cur.lastrowid
 
+    def actualizar_registro_marc(self, id_ficha: int, id_control: str,
+                                 marcxml: str, iso2709: bytes) -> int:
+        with self.conn.cursor() as cur:
+            cur.execute(
+                'SELECT id FROM registros_marc '
+                'WHERE id_ficha_acceso = %s FOR UPDATE',
+                (id_ficha,),
+            )
+            registro = cur.fetchone()
+            if registro is None:
+                raise ValueError('No se encontró el registro MARC que se intentaba actualizar.')
+            id_registro = registro['id']
+            cur.execute(
+                "UPDATE registros_marc SET id_control = %s, marca_marcxml = %s, "
+                "marca_iso2709 = %s, estado = 'NUEVO' WHERE id = %s",
+                (id_control, marcxml, iso2709, id_registro),
+            )
+            cur.execute(
+                'DELETE FROM borradores_revision_marc WHERE id_registro = %s',
+                (id_registro,),
+            )
+        if not self._en_transaccion_ficha:
+            self.conn.commit()
+        return id_registro
+
     def insertar_borrador(self, id_ficha, campos_json):
         # La transacción exterior conserva juntos el borrador, la ficha y sus ejemplares.
         id_registro = self.insertar_registro_marc(id_ficha, str(id_ficha), '', None)

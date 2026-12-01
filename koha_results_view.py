@@ -29,7 +29,7 @@ class VistaResultadosKoha(ttk.Frame):
         self.on_registrar_evento = on_registrar_evento
 
         self.var_lote = tk.StringVar(value='')
-        self.var_filtro = tk.StringVar(value='TODOS')
+        self.var_filtro = tk.StringVar(value='Todos')
         self.var_busqueda = tk.StringVar()
 
         self.configure(padding=(ESPACIO_L, ESPACIO_M, ESPACIO_L, ESPACIO_XL))
@@ -38,19 +38,18 @@ class VistaResultadosKoha(ttk.Frame):
     def _construir_ui(self):
         encabezado_pagina(
             self,
-            'Resultados de importación Koha',
-            'Selecciona o escribe un lote, importa el reporte devuelto por Koha y descarga el informe conciliado.',
+            'Resultados de importación',
+            'Elige un lote y carga el archivo de resultados para ver qué fichas se aceptaron y cuáles necesitan revisión.',
             icono='check',
         )
 
-        # --- BARRA DE SELECCIÓN E IMPORTACIÓN REAL ---
-        card_lote = seccion_tarjeta(self, 'LOTE Y RESPUESTA DE KOHA')
+        card_lote = seccion_tarjeta(self, 'LOTE Y RESULTADOS')
         card_lote.pack(fill='x', pady=(0, ESPACIO_M))
 
         fila_lote = ttk.Frame(card_lote, style='Tarjeta.TFrame')
         fila_lote.pack(fill='x')
 
-        ttk.Label(fila_lote, text='Seleccionar o escribir lote', style='Field.TLabel').pack(
+        ttk.Label(fila_lote, text='Lote de migración', style='Field.TLabel').pack(
             side='left', padx=(0, ESPACIO_S)
         )
         self.combo_lotes = ttk.Combobox(
@@ -70,17 +69,17 @@ class VistaResultadosKoha(ttk.Frame):
         ).pack(side='left', padx=(0, ESPACIO_S))
 
         ttk.Button(
-            fila_lote, text='Importar reporte Koha…', style='Primary.TButton',
+            fila_lote, text='Cargar archivo de resultados…', style='Primary.TButton',
             command=self.importar_archivo_koha,
         ).pack(side='left', padx=(0, ESPACIO_S))
 
         ttk.Button(
-            fila_lote, text='Generar prueba con datos reales', style='Quiet.TButton',
+            fila_lote, text='Probar con fichas guardadas', style='Quiet.TButton',
             command=self.ejecutar_prueba_con_datos_reales,
         ).pack(side='left')
 
         ttk.Button(
-            fila_lote, text='Descargar reporte de calidad', style='Secondary.TButton',
+            fila_lote, text='Descargar informe', style='Secondary.TButton',
             command=self.exportar_reporte_lote,
         ).pack(side='right')
 
@@ -90,13 +89,13 @@ class VistaResultadosKoha(ttk.Frame):
         for i in range(4):
             grid_metricas.columnconfigure(i, weight=1, uniform='kpi_koha')
 
-        self.lbl_enviados = self._crear_kpi(grid_metricas, 0, 'TOTAL ENVIADOS (APROBADOS)', '0', TEXTO)
-        self.lbl_aceptados = self._crear_kpi(grid_metricas, 1, 'ACEPTADOS POR KOHA', '0', EXITO)
-        self.lbl_rechazados = self._crear_kpi(grid_metricas, 2, 'RECHAZADOS POR KOHA', '0', ERROR)
-        self.lbl_conciliacion = self._crear_kpi(grid_metricas, 3, 'ESTADO DE CONCILIACIÓN', 'PENDIENTE', TEXTO_MUTADO)
+        self.lbl_enviados = self._crear_kpi(grid_metricas, 0, 'FICHAS ENVIADAS', '0', TEXTO)
+        self.lbl_aceptados = self._crear_kpi(grid_metricas, 1, 'ACEPTADAS', '0', EXITO)
+        self.lbl_rechazados = self._crear_kpi(grid_metricas, 2, 'NO ACEPTADAS', '0', ERROR)
+        self.lbl_conciliacion = self._crear_kpi(grid_metricas, 3, 'COINCIDENCIA DE RESULTADOS', 'PENDIENTE', TEXTO_MUTADO)
 
         # --- TABLA DE DETALLE Y BÚSQUEDA ---
-        card_tabla = seccion_tarjeta(self, 'DETALLE DE REGISTROS PROCESADOS POR KOHA')
+        card_tabla = seccion_tarjeta(self, 'DETALLE DE RESULTADOS')
         card_tabla.pack(fill='both', expand=True)
 
         barra_filtros = ttk.Frame(card_tabla, style='Tarjeta.TFrame')
@@ -108,14 +107,14 @@ class VistaResultadosKoha(ttk.Frame):
         combo = ttk.Combobox(
             barra_filtros,
             textvariable=self.var_filtro,
-            values=('TODOS', 'ACEPTADO', 'RECHAZADO'),
+            values=('Todos', 'Aceptadas', 'No aceptadas'),
             state='readonly',
             width=15,
         )
         combo.pack(side='left', padx=(0, ESPACIO_L))
         combo.bind('<<ComboboxSelected>>', lambda _e: self.filtrar_tabla())
 
-        ttk.Label(barra_filtros, text='Localizar registro (ID Ficha, 001 o causa)', style='Field.TLabel').pack(
+        ttk.Label(barra_filtros, text='Buscar por ficha, identificador o motivo', style='Field.TLabel').pack(
             side='left', padx=(0, ESPACIO_S)
         )
         entry_buscar = ttk.Entry(barra_filtros, textvariable=self.var_busqueda, width=36)
@@ -131,12 +130,12 @@ class VistaResultadosKoha(ttk.Frame):
         self.tree = ttk.Treeview(
             tabla_contenedor, columns=columnas, show='headings', style='Lotes.Treeview'
         )
-        self.tree.heading('id_ficha', text='ID Ficha (Access)')
-        self.tree.heading('id_control', text='Control MARC (001)')
-        self.tree.heading('estado_marc', text='Estado en MySQL')
-        self.tree.heading('resultado', text='Resultado Koha')
-        self.tree.heading('biblionumber', text='Biblionumber Koha')
-        self.tree.heading('causa', text='Causa de rechazo / Detalle')
+        self.tree.heading('id_ficha', text='Número de ficha')
+        self.tree.heading('id_control', text='Identificador')
+        self.tree.heading('estado_marc', text='Estado en el destino')
+        self.tree.heading('resultado', text='Resultado')
+        self.tree.heading('biblionumber', text='Número en el catálogo')
+        self.tree.heading('causa', text='Motivo / Detalle')
 
         self.tree.column('id_ficha', width=120, anchor='center')
         self.tree.column('id_control', width=140, anchor='center')
@@ -217,7 +216,7 @@ class VistaResultadosKoha(ttk.Frame):
     def _conectar_writer(self):
         cfg = self.get_mysql_config()
         if not cfg.get('host') or not cfg.get('database'):
-            raise ValueError('Configura y valida primero la conexión a MySQL en la sección Conexión.')
+            raise ValueError('Completa y comprueba primero los datos de conexión.')
         writer = MySQLWriter(cfg)
         writer.connect()
         writer.crear_tablas()
@@ -226,13 +225,13 @@ class VistaResultadosKoha(ttk.Frame):
     def importar_archivo_koha(self):
         lote_id = self.var_lote.get().strip()
         if not lote_id:
-            messagebox.showwarning('Lote requerido', 'Selecciona o escribe primero el número del lote.')
+            messagebox.showwarning('Falta el lote', 'Selecciona o escribe primero el número del lote.')
             return
 
         ruta = filedialog.askopenfilename(
-            title='Seleccionar reporte o log de importación de Koha',
+            title='Seleccionar archivo con resultados de importación',
             filetypes=[
-                ('Reportes Koha (CSV, TSV, JSON, Log)', '*.csv *.tsv *.json *.log *.txt'),
+                ('Archivos de resultados', '*.csv *.tsv *.json *.log *.txt'),
                 ('Todos los archivos', '*.*'),
             ],
         )
@@ -257,7 +256,7 @@ class VistaResultadosKoha(ttk.Frame):
             if self.on_registrar_evento:
                 self.on_registrar_evento(
                     lote_id,
-                    f"Resultados de Koha verificados: {res['aceptados']} aceptados, "
+                    f"Resultados revisados: {res['aceptados']} aceptados, "
                     f"{res['rechazados']} rechazados ({res['estado_conciliacion']})."
                 )
             self._actualizar_opciones_lotes()
@@ -265,22 +264,22 @@ class VistaResultadosKoha(ttk.Frame):
 
             if res['estado_conciliacion'] == 'CONCILIADO':
                 messagebox.showinfo(
-                    'Resultados de Koha verificados',
-                    f"Lote {lote_id} verificado correctamente:\n"
+                    'Resultados revisados',
+                    f"El lote {lote_id} se revisó correctamente:\n"
                     f"• Enviados: {res['enviados']}\n"
-                    f"• Aceptados por Koha: {res['aceptados']}\n"
-                    f"• Rechazados por Koha: {res['rechazados']}"
+                    f"• Aceptados: {res['aceptados']}\n"
+                    f"• No aceptados: {res['rechazados']}"
                 )
             else:
                 messagebox.showwarning(
-                    'Hay una diferencia en los resultados',
-                    f"La cantidad de fichas informada por Koha no coincide con lo enviado en el lote {lote_id}:\n"
-                    f"• Enviados esperados: {res['enviados']}\n"
-                    f"• Reportados por Koha: {res['aceptados'] + res['rechazados']} "
+                    'Las cantidades no coinciden',
+                    f"El total del archivo no coincide con lo enviado en el lote {lote_id}:\n"
+                    f"• Enviados: {res['enviados']}\n"
+                    f"• Informados en el archivo: {res['aceptados'] + res['rechazados']} "
                     f"({res['aceptados']} aceptados + {res['rechazados']} rechazados)"
                 )
         except Exception as exc:
-            messagebox.showerror('Error al procesar respuesta de Koha', mensaje_error(exc, 'No se pudo leer el resultado de Koha. Comprueba que elegiste el archivo y el lote correctos e inténtalo de nuevo.'))
+            messagebox.showerror('No se pudieron leer los resultados', mensaje_error(exc, 'Comprueba que elegiste el archivo y el lote correctos e inténtalo de nuevo.'))
         finally:
             if writer:
                 writer.close()
@@ -300,8 +299,8 @@ class VistaResultadosKoha(ttk.Frame):
 
             if not filas:
                 messagebox.showinfo(
-                    'Sin registros migrados',
-                    'Primero migra un lote para tener fichas con las que realizar la prueba.'
+                    'No hay fichas guardadas',
+                    'Primero debes migrar un lote para poder hacer la prueba.'
                 )
                 return
 
@@ -315,7 +314,7 @@ class VistaResultadosKoha(ttk.Frame):
                         'id_ficha_acceso': fila['id_ficha_acceso'],
                         'id_control': fila['id_control'] or str(fila['id_ficha_acceso']),
                         'resultado': 'RECHAZADO',
-                        'causa_rechazo': 'Código de barras (952$p) duplicado en sucursal destino Koha.',
+                        'causa_rechazo': 'El código de barras ya existe en la sucursal del catálogo.',
                     })
                 else:
                     aceptados += 1
@@ -339,11 +338,11 @@ class VistaResultadosKoha(ttk.Frame):
                 'Prueba terminada',
                 f"Se procesaron {res['enviados']} fichas guardadas:\n"
                 f"• Aceptados: {res['aceptados']}\n"
-                f"• Rechazados: {res['rechazados']}\n"
-                f"• Resultado: {'Las cantidades coinciden' if res['estado_conciliacion'] == 'CONCILIADO' else 'Hay diferencias que revisar'}"
+                f"• No aceptados: {res['rechazados']}\n"
+                f"• Resultado: {'Las cantidades coinciden' if res['estado_conciliacion'] == 'CONCILIADO' else 'Las cantidades no coinciden'}"
             )
         except Exception as exc:
-            messagebox.showerror('Error en prueba', mensaje_error(exc, 'No se pudo completar la prueba. Comprueba la conexión y que haya fichas guardadas.'))
+            messagebox.showerror('No se pudo completar la prueba', mensaje_error(exc, 'Comprueba la conexión y que haya fichas guardadas.'))
         finally:
             if writer:
                 writer.close()
@@ -352,7 +351,7 @@ class VistaResultadosKoha(ttk.Frame):
         lote = self.var_lote.get().strip()
         if not lote:
             if not silencioso:
-                messagebox.showwarning('Lote requerido', 'Selecciona o escribe el número del lote que quieres consultar.')
+                messagebox.showwarning('Falta el lote', 'Selecciona el número del lote que quieres consultar.')
             return
         writer = None
         try:
@@ -362,12 +361,12 @@ class VistaResultadosKoha(ttk.Frame):
                 self.lbl_enviados.configure(text='0')
                 self.lbl_aceptados.configure(text='0')
                 self.lbl_rechazados.configure(text='0')
-                self.lbl_conciliacion.configure(text='SIN IMPORTAR', foreground=ADVERTENCIA)
+                self.lbl_conciliacion.configure(text='AÚN SIN RESULTADOS', foreground=ADVERTENCIA)
                 self.tree.delete(*self.tree.get_children())
                 if not silencioso:
                     messagebox.showinfo(
-                        'Sin resultados Koha',
-                        f'El lote {lote} aún no tiene resultados de importación registrados.'
+                        'Aún no hay resultados',
+                        f'El lote {lote} todavía no tiene resultados guardados.'
                     )
                 return
 
@@ -377,13 +376,13 @@ class VistaResultadosKoha(ttk.Frame):
 
             es_ok = resumen['estado_conciliacion'] == 'CONCILIADO'
             self.lbl_conciliacion.configure(
-                text=resumen['estado_conciliacion'],
+                text='Coinciden' if es_ok else 'Hay diferencias',
                 foreground=EXITO if es_ok else ERROR,
             )
             self.filtrar_tabla(writer)
         except Exception as exc:
             if not silencioso:
-                messagebox.showerror('Error al consultar Koha', mensaje_error(exc, 'No se pudieron cargar los resultados de Koha. Revisa la conexión e inténtalo de nuevo.'))
+                messagebox.showerror('No se pudieron consultar los resultados', mensaje_error(exc, 'Revisa la conexión e inténtalo de nuevo.'))
         finally:
             if writer:
                 writer.close()
@@ -400,7 +399,11 @@ class VistaResultadosKoha(ttk.Frame):
                 cerrar_al_final = True
             registros = writer.listar_detalle_koha(
                 lote,
-                filtro_estado=self.var_filtro.get(),
+                filtro_estado={
+                    'Todos': 'TODOS',
+                    'Aceptadas': 'ACEPTADO',
+                    'No aceptadas': 'RECHAZADO',
+                }[self.var_filtro.get()],
                 busqueda=self.var_busqueda.get(),
             )
             self.tree.delete(*self.tree.get_children())
@@ -410,22 +413,27 @@ class VistaResultadosKoha(ttk.Frame):
                 causa = (
                     reg['causa_rechazo']
                     if reg['causa_rechazo']
-                    else 'Registro bibliográfico y ejemplares incorporados en Koha.'
+                    else 'Ficha y ejemplares incorporados al catálogo.'
                 )
                 self.tree.insert(
                     '', 'end',
                     values=(
                         reg['id_ficha_acceso'],
                         reg['id_control'] or 'N/A',
-                        reg['estado_marc'] or 'VALIDADO',
-                        estado,
+                        {
+                            'NUEVO': 'Guardado',
+                            'VALIDADO': 'Listo',
+                            'ERROR': 'Necesita corrección',
+                            'DUPLICADO': 'Repetido',
+                        }.get(reg['estado_marc'], reg['estado_marc'] or 'Listo'),
+                        {'ACEPTADO': 'Aceptada', 'RECHAZADO': 'No aceptada'}.get(estado, estado),
                         biblio,
                         causa,
                     ),
                     tags=(estado,),
                 )
         except Exception as exc:
-            messagebox.showerror('Error de filtrado', mensaje_error(exc, 'No se pudieron mostrar los resultados. Revisa los filtros y vuelve a intentarlo.'))
+            messagebox.showerror('No se pudieron mostrar los resultados', mensaje_error(exc, 'Revisa los filtros y vuelve a intentarlo.'))
         finally:
             if cerrar_al_final and writer:
                 writer.close()
@@ -437,7 +445,7 @@ class VistaResultadosKoha(ttk.Frame):
             writer = self._conectar_writer()
             resumen = writer.obtener_resumen_koha(lote)
             if not resumen:
-                messagebox.showinfo('Sin datos', 'No hay resultados de Koha para exportar en este lote.')
+                messagebox.showinfo('Sin datos', 'No hay resultados para descargar en este lote.')
                 return
             registros = writer.listar_detalle_koha(lote)
         except Exception as exc:
@@ -448,8 +456,8 @@ class VistaResultadosKoha(ttk.Frame):
                 writer.close()
 
         ruta = filedialog.asksaveasfilename(
-            title='Guardar reporte de calidad e importación Koha',
-            initialfile=f'Reporte_Koha_{lote}.csv',
+            title='Guardar informe de resultados',
+            initialfile=f'Informe_resultados_{lote}.csv',
             defaultextension='.csv',
             filetypes=[('Archivo CSV (Excel)', '*.csv')],
         )
@@ -458,19 +466,19 @@ class VistaResultadosKoha(ttk.Frame):
 
         with open(ruta, 'w', newline='', encoding='utf-8-sig') as f:
             csv_writer = csv.writer(f)
-            csv_writer.writerow(['REPORTE DE IMPORTACIÓN Y CONCILIACIÓN KOHA - NexoMARC'])
+            csv_writer.writerow(['INFORME DE RESULTADOS DE IMPORTACIÓN - NexoMARC'])
             csv_writer.writerow([
                 'Lote', lote, 'Fecha', resumen['fecha_importacion'], 'Responsable', resumen['usuario']
             ])
             csv_writer.writerow([
                 'Total Enviados', resumen['total_enviados'],
-                'Aceptados Koha', resumen['total_aceptados'],
-                'Rechazados Koha', resumen['total_rechazados'],
-                'Estado Conciliación', resumen['estado_conciliacion'],
+                'Aceptados', resumen['total_aceptados'],
+                'No aceptados', resumen['total_rechazados'],
+                'Coincidencia de cantidades', resumen['estado_conciliacion'],
             ])
             csv_writer.writerow([])
             csv_writer.writerow([
-                'ID_Ficha_Access', 'Control_MARC_001', 'Resultado_Koha', 'Biblionumber_Koha', 'Causa_Rechazo'
+                'Numero_de_ficha', 'Identificador', 'Resultado', 'Numero_en_catalogo', 'Motivo'
             ])
             for r in registros:
                 csv_writer.writerow([

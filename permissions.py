@@ -7,14 +7,14 @@ class AccesoDenegado(Exception):
     pass
 
 MATRIZ_PERMISOS = {
-    "iniciar_nueva_migracion": ["Ejecucion", "Aprobacion", "Administracion"],
-    "validar_access": ["Ejecucion", "Aprobacion", "Administracion"],
-    "validar_mysql": ["Ejecucion", "Aprobacion", "Administracion"],
-    "editar_configuracion": ["Ejecucion", "Aprobacion", "Administracion"],
-    "iniciar_conversion": ["Ejecucion", "Aprobacion", "Administracion"],
-    "detener_conversion": ["Ejecucion", "Aprobacion", "Administracion"],
-    "reprocesar_lote": ["Ejecucion", "Aprobacion", "Administracion"],
-    # Aprobacion y Administracion resuelven propuestas; solo Administracion aprueba las propias.
+    "iniciar_nueva_migracion": ["Ejecucion", "Administracion"],
+    "validar_access": ["Ejecucion", "Administracion"],
+    "validar_mysql": ["Ejecucion", "Administracion"],
+    "editar_configuracion": ["Ejecucion", "Administracion"],
+    "iniciar_conversion": ["Ejecucion", "Administracion"],
+    "detener_conversion": ["Ejecucion", "Administracion"],
+    "reprocesar_lote": ["Ejecucion", "Administracion"],
+    # Puede rechazarse una propuesta propia; solo Administracion puede aprobar una propia.
     "revision_muestra": ["Revision", "Aprobacion", "Administracion"],
     "registrar_observacion": ["Revision", "Aprobacion", "Administracion"],
     "proponer_correccion": ["Revision", "Aprobacion", "Administracion"],
@@ -49,11 +49,9 @@ def motivo_bloqueo_correccion(perfil, usuario, autor, aprobar):
     permiso = 'aprobar_correccion' if aprobar else 'rechazar_correccion'
     if not tiene_permiso(perfil, permiso):
         return 'Tu cuenta no tiene permiso para decidir sobre esta corrección.'
-    if usuario == autor:
-        if aprobar and tiene_permiso(perfil, 'aprobar_correccion_propia'):
+    if usuario == autor and aprobar:
+        if tiene_permiso(perfil, 'aprobar_correccion_propia'):
             return ''
-        if aprobar:
-            return ('Solo el administrador puede aprobar sus propias correcciones. '
-                    'Pide a otra persona con permiso de aprobación que revise la tuya.')
-        return 'Pide a otra persona con permiso de aprobación que rechace tu corrección.'
+        return ('Solo el administrador puede aprobar sus propias correcciones. '
+                'Pide a otra persona con permiso de aprobación que revise la tuya.')
     return ''

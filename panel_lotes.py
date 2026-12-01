@@ -1,9 +1,11 @@
 """Panel Tkinter del sprint 2, integrado en el Notebook de MigracionApp."""
 from collections import defaultdict, deque
-from copy import deepcopy
+
 from dataclasses import asdict
 from datetime import date, datetime, timedelta
+import base64
 import csv
+import html
 from io import BytesIO, StringIO
 import json
 import os
@@ -26,7 +28,10 @@ from validacion_marc import (ERROR as ERROR_MARC, estado_ficha, es_repetible, fu
 from lotes import ESTADOS, ETAPAS, lotes_de_ejemplo
 from ui_kit import (
     FONDO, SUPERFICIE, SUPERFICIE_ALT, TEXTO, TEXTO_SECUNDARIO, TEXTO_MUTADO, TEXTO_INVERSO,
-    PRIMARIO, PRIMARIO_HOVER, PRIMARIO_SUAVE, BORDE, BORDE_ENFOQUE,
+    PRIMARIO, PRIMARIO_HOVER, PRIMARIO_SUAVE, TEXTO_PRIMARIO,
+    TEXTO_PRIMARIO_HOVER, FONDO_SELECCION, TEXTO_SELECCION,
+    BORDE, BORDE_ENFOQUE,
+    FONDO_CAMPO_TEXTO, TEXTO_ESTADO_PENDIENTE, TEXTO_ESTADO_ESPERA,
     EXITO, EXITO_SUAVE, ADVERTENCIA, ADVERTENCIA_SUAVE, ERROR, ERROR_SUAVE, INFO, INFO_SUAVE,
     FUENTE, FUENTE_MONO,
     TAM_TITULO_PAGINA, TAM_SUBTITULO_PAGINA, TAM_TARJETA_TITULO,
@@ -45,14 +50,154 @@ def _celda_csv(valor):
     return valor
 
 
+def _imagen_incrustada(nombre):
+    ruta = Path(__file__).parent / 'assets' / nombre
+    with ruta.open('rb') as archivo:
+        contenido = base64.b64encode(archivo.read()).decode('ascii')
+    return f'data:image/png;base64,{contenido}'
+
+
+def _plantilla_html_lote(lote, demostracion, filas, traza_completa):
+    escapar = lambda valor: html.escape(str(valor if valor is not None else '—'), quote=True)
+    logos = (
+        ('logo_nayarit.png', 'Gobierno de Nayarit'),
+        ('logo_biblioteca_solon.png', 'Biblioteca Pública Central Estatal Solón Argüello'),
+        ('emblema_nayarit.png', 'Emblema institucional de Nayarit'),
+    )
+    limite_aplicado = (
+        'Todas las fichas disponibles'
+        if lote.total_objetivo >= lote.total_recibidos
+        else f'Hasta {lote.total_objetivo:,} de {lote.total_recibidos:,} fichas'
+    )
+    manejo_existentes = (
+        'Se omiten'
+        if lote.omitir_existentes
+        else 'Se actualiza el MARC y se agregan ejemplares faltantes; los existentes se conservan'
+    )
+    actualizadas = (
+        sum(
+            1 for fila in filas or []
+            if any(
+                motivo.startswith('Ficha actualizada.')
+                for motivo in fila.get('motivos', [])
+            )
+        )
+        if traza_completa else 'Sin detalle'
+    )
+    tarjetas = (
+        ('Folio del lote', lote.id),
+        ('Tipo de operación', 'Reprocesamiento' if lote.lote_origen else 'Migración'),
+        ('Estado', ESTADOS[lote.estado]),
+        ('Etapa', ETAPAS[lote.etapa]),
+        ('Responsable de la migración', lote.usuario or 'Sin registrar'),
+        ('Inicio de ejecución', lote.iniciado_en or 'Sin registrar'),
+        ('Creación del lote', lote.creado_en),
+        ('Última actualización', lote.actualizado_en),
+        ('Archivo de origen', os.path.basename(lote.fuente)),
+        ('Destino', f"{lote.destino.get('host', '—')}:{lote.destino.get('port', '—')} / {lote.destino.get('database', '—')}"),
+        ('Alcance aplicado', limite_aplicado),
+        ('Tratamiento de fichas existentes', manejo_existentes),
+        ('Lote de origen', lote.lote_origen or 'No aplica'),
+        ('Versión de reglas bibliográficas', lote.version_mapeo or 'Sin registrar'),
+        ('Revisión confirmada por', lote.revision_confirmada_por or 'Pendiente'),
+        ('Fecha de confirmación de revisión', lote.revision_confirmada_en or 'Pendiente'),
+        ('Trazabilidad por ficha', 'Completa' if traza_completa else 'Parcial: historial anterior sin detalle por ficha'),
+    )
+    metricas = (
+        ('Registros recibidos', lote.total_recibidos),
+        ('Registros en alcance', lote.total_objetivo),
+        ('Procesados', lote.procesados),
+        ('Convertidos o actualizados', lote.correctos),
+        ('Actualizados', actualizadas),
+        ('Omitidos', lote.omitidos),
+        ('Rechazados', lote.errores),
+        ('Pendientes', lote.pendientes),
+        ('Fuera del alcance', lote.total_recibidos - lote.total_objetivo),
+        ('Ejemplares', lote.ejemplares),
+        ('Fichas guardadas con errores por corregir', lote.bloqueos_marc if lote.bloqueos_marc is not None else 'Sin registro'),
+        ('Avance', f'{lote.progreso:g}%'),
+    )
+    filas_resultado = ''.join(
+        '<tr>' + ''.join(
+            f'<td>{escapar(valor)}</td>' for valor in (
+                fila.get('id', '—'), fila.get('referencia', ''),
+                fila.get('estado', ''), fila.get('titulo', ''),
+                ' | '.join(fila.get('motivos', [])) or '—',
+            )
+        ) + '</tr>'
+        for fila in (filas or [])
+    )
+    if not filas_resultado:
+        filas_resultado = '<tr><td colspan="5">No hay detalle de fichas disponible.</td></tr>'
+    actividad = ''.join(
+        f'<tr><td>{escapar(item["fecha"])}</td><td>{escapar(item["mensaje"])}</td></tr>'
+        for item in lote.actividad
+    ) or '<tr><td colspan="2">No hay eventos registrados.</td></tr>'
+    incidencias = ''.join(
+        f'<tr><td>{escapar(item["referencia"])}</td><td>{escapar(item["mensaje"])}</td></tr>'
+        for item in lote.incidencias
+    ) or '<tr><td colspan="2">No se registraron incidencias.</td></tr>'
+    cabecera_logos = ''.join(
+        f'<img src="{_imagen_incrustada(nombre)}" alt="{escapar(descripcion)}">'
+        for nombre, descripcion in logos
+    )
+    contenido = ''.join(
+        f'<tr><th>{escapar(etiqueta)}</th><td>{escapar(valor)}</td></tr>'
+        for etiqueta, valor in tarjetas
+    )
+    resumen = ''.join(
+        f'<div class="metrica"><span>{escapar(etiqueta)}</span><strong>{escapar(valor)}</strong></div>'
+        for etiqueta, valor in metricas
+    )
+    tipo = 'REPROCESAMIENTO' if lote.lote_origen else 'MIGRACIÓN'
+    marca_demo = '<p class="demo">INFORME DE DEMOSTRACIÓN — no corresponde a una migración real</p>' if demostracion else ''
+    return f"""<!doctype html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Informe de migración {escapar(lote.id)}</title>
+<style>
+@page {{ size: A4; margin: 16mm; }}
+* {{ box-sizing: border-box; }}
+body {{ margin: 0; color: #000000; font: 10.5pt Calibri, Arial, sans-serif; line-height: 1.4; }}
+header {{ display: flex; align-items: center; justify-content: space-between; gap: 18px; border-bottom: 2px solid #000000; padding-bottom: 14px; }}
+.logos {{ display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; }}
+.logos img {{ max-width: 29%; max-height: 84px; object-fit: contain; }}
+h1 {{ color: #000000; font-size: 19pt; margin: 22px 0 4px; }}
+h2 {{ color: #000000; font-size: 13pt; margin: 24px 0 8px; border-bottom: 1px solid #555555; padding-bottom: 5px; }}
+.subtitulo {{ color: #000000; margin: 0 0 14px; }}
+.demo {{ background: #fff3cd; color: #000000; padding: 8px; font-weight: bold; }}
+.metricas {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; }}
+.metrica {{ background: #f5f5f5; border: 1px solid #777777; padding: 9px; min-height: 52px; }}
+.metrica span {{ display: block; color: #000000; font-size: 9pt; }}
+.metrica strong {{ display: block; color: #000000; margin-top: 4px; font-size: 12pt; }}
+table {{ border-collapse: collapse; width: 100%; margin-top: 8px; table-layout: fixed; }}
+th, td {{ border: 1px solid #777777; color: #000000; padding: 7px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }}
+th {{ background: #eeeeee; width: 31%; }}
+.detalle th {{ width: auto; background: #e5e5e5; color: #000000; }}
+.detalle td {{ font-size: 8.5pt; }}
+footer {{ margin-top: 26px; border-top: 1px solid #555555; padding-top: 8px; color: #000000; font-size: 9pt; }}
+@media print {{ tr, .metrica {{ break-inside: avoid; }} h2 {{ break-after: avoid; }} }}
+@media screen and (max-width: 760px) {{ .metricas {{ grid-template-columns: repeat(2, 1fr); }} }}
+</style></head><body>
+<header><div class="logos">{cabecera_logos}</div></header>
+{marca_demo}<h1>Informe institucional del proceso de {tipo.lower()} de registros bibliográficos</h1>
+<p class="subtitulo">NexoMARC · Informe de ejecución y trazabilidad · Generado el {escapar(datetime.now().astimezone().isoformat(timespec='minutes'))}</p>
+<h2>1. Identificación del proceso</h2><table>{contenido}</table>
+<h2>2. Resumen de resultados</h2><div class="metricas">{resumen}</div>
+<h2>3. Registro cronológico de actividad</h2><table><thead><tr><th>Fecha y hora</th><th>Evento</th></tr></thead><tbody>{actividad}</tbody></table>
+<h2>4. Incidencias y observaciones</h2><table><thead><tr><th>Referencia</th><th>Detalle</th></tr></thead><tbody>{incidencias}</tbody></table>
+<h2>5. Detalle de fichas procesadas</h2><table class="detalle"><thead><tr><th>Número de ficha</th><th>Referencia</th><th>Resultado</th><th>Título</th><th>Motivos / observaciones</th></tr></thead><tbody>{filas_resultado}</tbody></table>
+<footer>Documento generado por NexoMARC. Los datos corresponden al historial local disponible para este lote.</footer>
+</body></html>"""
+
+
 def texto_incidencias_lote(lote, anteriores=None, mostrar_advertencias=False):
     bloqueos = lote.bloqueos_marc
     ejemplos = []
     if bloqueos is None and anteriores is not None:
         bloqueos, ejemplos = anteriores
     conteo = f'{bloqueos:,}' if bloqueos is not None else 'sin conteo registrado'
-    lineas = [f'Rechazadas al migrar: {lote.errores:,} · Convertidas con bloqueo MARC al migrar: {conteo}.',
-              'Las advertencias permiten exportar. En Revisar fichas puedes consultar las correcciones y la validación actual.']
+    lineas = [f'No guardadas: {lote.errores:,} · Guardadas con errores por corregir: {conteo}.',
+              'Revisa las fichas y confirma la revisión antes de descargarlas. Las advertencias no detienen el proceso.']
     if ejemplos:
         lineas.extend(['', *ejemplos])
     grupos = defaultdict(list)
@@ -77,7 +222,7 @@ def texto_incidencias_lote(lote, anteriores=None, mostrar_advertencias=False):
 
 
 def escribir_reporte_lote(ruta, lote, demostracion=False):
-    """Exporta el resumen y las referencias disponibles del lote seleccionado."""
+    """Exporta el informe HTML, el detalle CSV o el resumen JSON del lote."""
     ruta = Path(ruta)
     filas = lote.resultados
     traza_completa = filas is not None
@@ -90,6 +235,7 @@ def escribir_reporte_lote(ruta, lote, demostracion=False):
     temporal = None
     try:
         es_csv = ruta.suffix.lower() == '.csv'
+        es_html = ruta.suffix.lower() in ('.html', '.htm')
         with NamedTemporaryFile('w', encoding='utf-8-sig' if es_csv else 'utf-8',
                                 newline='', dir=ruta.parent, delete=False) as archivo:
             temporal = archivo.name
@@ -116,6 +262,10 @@ def escribir_reporte_lote(ruta, lote, demostracion=False):
                     valores = (fila['id'], fila['referencia'], fila['estado'],
                                fila['titulo'], ' | '.join(fila['motivos'])) if fila else ('',) * len(columnas)
                     escritor.writerow((*datos_lote, *map(_celda_csv, valores)))
+            elif es_html:
+                archivo.write(_plantilla_html_lote(
+                    lote, demostracion, filas, traza_completa,
+                ))
             else:
                 json.dump({
                     'demostracion': demostracion, 'lote': asdict(lote),
@@ -190,7 +340,7 @@ def datos_grafico(lotes, resumen, tipo):
             'Cantidad de migraciones por estado',
             [ESTADOS[estado] for estado in ESTADOS],
             [resumen['por_estado'][estado] for estado in ESTADOS],
-            ['#687287', PRIMARIO, EXITO, ADVERTENCIA, ERROR],
+            [TEXTO_ESTADO_PENDIENTE, PRIMARIO, EXITO, ADVERTENCIA, ERROR],
         )
     if tipo == 'Resultado de fichas':
         return (
@@ -202,7 +352,7 @@ def datos_grafico(lotes, resumen, tipo):
                 sum(lote.errores for lote in lotes),
                 sum(lote.pendientes for lote in lotes),
             ],
-            [EXITO, INFO, ERROR, '#687287'],
+            [EXITO, INFO, ERROR, TEXTO_ESTADO_PENDIENTE],
         )
     if tipo == 'Fichas correctas por lote':
         tipo = 'Fichas convertidas por lote'
@@ -327,8 +477,8 @@ def campos_para_revision(registro):
                 f'ISO2709: {error_iso}'
             ) from error_iso
         return campos, (
-            'Aviso: no se pudo leer el MARCXML almacenado. Los campos se '
-            'muestran recuperados desde la copia ISO2709.'
+            'Aviso: no se pudo leer la copia principal de la ficha. '
+            'Se muestran los datos recuperados desde la copia de respaldo.'
         )
 
 
@@ -525,7 +675,8 @@ class PanelLotes(ttk.Frame):
                  proponer, listar_propuestas, resolver_propuesta,
                  listar_observaciones, registrar_observacion,
                  conexiones, detener, reprocesar, obtener, publicar, framework=None,
-                 posicion_convertida=None, bloqueos_anteriores=None):
+                 posicion_convertida=None, bloqueos_anteriores=None,
+                 confirmar_revision=None):
         super().__init__(parent, padding=24, style='Panel.TFrame')
         self.framework = framework or dict
         self.listar = listar
@@ -547,6 +698,7 @@ class PanelLotes(ttk.Frame):
         self.conexiones = conexiones
         self.detener = detener
         self.reprocesar = reprocesar
+        self.confirmar_revision = confirmar_revision
         self.seleccionado = None
         self.lotes = []
         self.demo = tk.BooleanVar(value=False)
@@ -564,7 +716,7 @@ class PanelLotes(ttk.Frame):
         estilo.configure('Panel.TFrame', background=FONDO)
         estilo.configure('Tarjeta.TFrame', background=SUPERFICIE)
         estilo.configure('Panel.TLabel', background=FONDO, foreground=TEXTO_SECUNDARIO,
-                         font=(FUENTE, TAM_CAMPO_ETIQUETA))
+                         font=(FUENTE, TAM_CUERPO))
         estilo.configure(
             'DemoNotice.TLabel', background=ADVERTENCIA_SUAVE,
             foreground=ADVERTENCIA, padding=(ESPACIO_M, ESPACIO_S),
@@ -577,14 +729,14 @@ class PanelLotes(ttk.Frame):
         estilo.configure('CardBody.TLabel', background=SUPERFICIE, foreground=TEXTO,
                          font=(FUENTE, TAM_CUERPO))
         estilo.configure('CardHint.TLabel', background=SUPERFICIE, foreground=TEXTO_MUTADO,
-                         font=(FUENTE, TAM_CAMPO_ETIQUETA))
+                         font=(FUENTE, TAM_CUERPO))
         estilo.configure('CardTitle.TLabel', background=SUPERFICIE, foreground=TEXTO,
                          font=(FUENTE, TAM_TARJETA_TITULO, 'bold'))
-        estilo.configure('CardMetric.TLabel', background=SUPERFICIE, foreground=PRIMARIO,
+        estilo.configure('CardMetric.TLabel', background=SUPERFICIE, foreground=TEXTO_PRIMARIO,
                          font=(FUENTE, 11, 'bold'))
         estilo.configure('Nombre.TLabel', background=SUPERFICIE, foreground=TEXTO,
                          font=(FUENTE, 15, 'bold'))
-        estilo.configure('Numero.TLabel', background=SUPERFICIE, foreground=PRIMARIO,
+        estilo.configure('Numero.TLabel', background=SUPERFICIE, foreground=TEXTO_PRIMARIO,
                          font=(FUENTE, TAM_METRICA_VALOR, 'bold'))
         estilo.configure('Lotes.Treeview', rowheight=26, font=(FUENTE, TAM_TABLA_CUERPO),
                          background=SUPERFICIE, fieldbackground=SUPERFICIE, foreground=TEXTO,
@@ -592,8 +744,8 @@ class PanelLotes(ttk.Frame):
         estilo.configure('Lotes.Treeview.Heading', background=SUPERFICIE_ALT,
                          foreground=TEXTO_SECUNDARIO,
                          font=(FUENTE, TAM_TABLA_ENCABEZADO, 'bold'), padding=(10, 7))
-        estilo.map('Lotes.Treeview', background=[('selected', PRIMARIO_SUAVE)],
-                   foreground=[('selected', PRIMARIO)])
+        estilo.map('Lotes.Treeview', background=[('selected', FONDO_SELECCION)],
+                   foreground=[('selected', TEXTO_SELECCION)])
         estilo.configure('Revision.TNotebook', background=SUPERFICIE, borderwidth=0)
         estilo.configure(
             'Revision.TNotebook.Tab', background=SUPERFICIE_ALT,
@@ -603,7 +755,7 @@ class PanelLotes(ttk.Frame):
         estilo.map(
             'Revision.TNotebook.Tab',
             background=[('selected', SUPERFICIE), ('active', PRIMARIO_SUAVE)],
-            foreground=[('selected', PRIMARIO), ('active', TEXTO)],
+            foreground=[('selected', TEXTO_PRIMARIO), ('active', TEXTO)],
         )
         estilo.configure(
             'RevisionAction.TButton', background=SUPERFICIE,
@@ -613,17 +765,17 @@ class PanelLotes(ttk.Frame):
         estilo.map(
             'RevisionAction.TButton',
             background=[('active', PRIMARIO_SUAVE), ('disabled', SUPERFICIE)],
-            foreground=[('active', PRIMARIO), ('disabled', TEXTO_MUTADO)],
+            foreground=[('active', TEXTO_PRIMARIO_HOVER), ('disabled', TEXTO_MUTADO)],
         )
         estilo.configure('Lotes.Horizontal.TProgressbar', background=PRIMARIO,
                          troughcolor=BORDE, thickness=8)
-        estilo.configure('Estado.TLabel', background=SUPERFICIE, foreground=PRIMARIO,
+        estilo.configure('Estado.TLabel', background=SUPERFICIE, foreground=TEXTO_PRIMARIO,
                          font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'))
         estilo.configure('Hero.TFrame', background=SUPERFICIE)
         estilo.configure('HeroTitle.TLabel', background=SUPERFICIE, foreground=TEXTO,
                          font=(FUENTE, TAM_TARJETA_TITULO, 'bold'))
         estilo.configure('HeroHint.TLabel', background=SUPERFICIE, foreground=TEXTO_MUTADO,
-                         font=(FUENTE, TAM_CAMPO_ETIQUETA))
+                         font=(FUENTE, TAM_CUERPO))
         estilo.configure('HeroQuiet.TButton', background=SUPERFICIE_ALT,
                          foreground=TEXTO_SECUNDARIO, borderwidth=0, padding=(8, 6))
         estilo.map('HeroQuiet.TButton',
@@ -648,7 +800,7 @@ class PanelLotes(ttk.Frame):
             command=self.actualizar,
         ).pack(side='left', padx=(0, ESPACIO_S))
         self.btn_exportar_historial = ttk.Button(
-            acciones_cabecera, text='Exportar CSV',
+            acciones_cabecera, text='Descargar historial',
             style='Secondary.TButton', command=self._exportar_historial,
         )
         self.btn_exportar_historial.pack(side='left', padx=(0, ESPACIO_S))
@@ -692,7 +844,7 @@ class PanelLotes(ttk.Frame):
                 cursor='hand2', font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'),
                 bg=FONDO, fg=TEXTO_SECUNDARIO,
                 activebackground=SUPERFICIE_ALT,
-                activeforeground=PRIMARIO, highlightthickness=0,
+                activeforeground=TEXTO_PRIMARIO, highlightthickness=0,
             )
             boton.pack(side='left', padx=(0, ESPACIO_S))
             simbolo.bind('<Button-1>', lambda _evento, control=boton: control.invoke())
@@ -725,7 +877,7 @@ class PanelLotes(ttk.Frame):
             metricas_frame.columnconfigure(indice, weight=1, uniform='metricas')
         for indice, (clave, titulo) in enumerate((
             ('total_lotes', 'LOTES REGISTRADOS'),
-            ('fichas_correctas', 'FICHAS CONVERTIDAS'),
+            ('fichas_correctas', 'FICHAS GUARDADAS'),
             ('ejemplares', 'EJEMPLARES'),
             ('requieren_revision', 'REQUIEREN REVISIÓN'),
         )):
@@ -843,7 +995,7 @@ class PanelLotes(ttk.Frame):
         control_detalle = ttk.Frame(filtros, style='Tarjeta.TFrame')
         control_detalle.grid(row=0, column=8, sticky='e')
         crear_icono(
-            control_detalle, 'file', color=PRIMARIO, size=16, fondo=SUPERFICIE,
+            control_detalle, 'file', color=TEXTO_PRIMARIO, size=16, fondo=SUPERFICIE,
         ).pack(side='left', padx=(0, ESPACIO_XS))
         self.btn_abrir_detalle = ttk.Button(
             control_detalle, text='Ver detalle',
@@ -853,7 +1005,7 @@ class PanelLotes(ttk.Frame):
         control_revision = ttk.Frame(filtros, style='Tarjeta.TFrame')
         control_revision.grid(row=0, column=9, sticky='e', padx=(ESPACIO_S, 0))
         crear_icono(
-            control_revision, 'search', color=PRIMARIO, size=16, fondo=SUPERFICIE,
+            control_revision, 'search', color=TEXTO_PRIMARIO, size=16, fondo=SUPERFICIE,
         ).pack(side='left', padx=(0, ESPACIO_XS))
         self.btn_revisar = ttk.Button(
             control_revision, text='Revisar fichas',
@@ -878,15 +1030,19 @@ class PanelLotes(ttk.Frame):
         combo_orden.bind('<<ComboboxSelected>>', lambda _: self._pintar_tabla())
         self.consulta.trace_add('write', lambda *_: self._pintar_tabla())
         self.tabla = ttk.Treeview(
-            listado, columns=('lote', 'estado', 'avance', 'total'),
+            listado, columns=(
+                'lote', 'estado', 'avance', 'total', 'objetivo', 'migrados',
+            ),
             show='headings', selectmode='browse', style='Lotes.Treeview',
             height=14,
         )
         for columna, titulo, ancho, minimo in (
-            ('lote', 'Lote / origen', 560, 360),
-            ('estado', 'Estado', 170, 130),
-            ('avance', 'Avance', 120, 100),
-            ('total', 'Recibidos', 150, 120),
+            ('lote', 'Lote / origen', 410, 230),
+            ('estado', 'Estado', 120, 100),
+            ('avance', 'Avance', 90, 75),
+            ('total', 'Recibidos', 105, 85),
+            ('objetivo', 'Seleccionados', 110, 90),
+            ('migrados', 'Migrados', 100, 80),
         ):
             self.tabla.heading(columna, text=titulo)
             self.tabla.column(
@@ -917,10 +1073,16 @@ class PanelLotes(ttk.Frame):
         navegacion_detalle = tk.Frame(marco_detalle, bg=SUPERFICIE)
         navegacion_detalle.grid(row=0, column=0, sticky='ew', pady=(0, ESPACIO_S))
         self.btn_volver_historial = ttk.Button(
-            navegacion_detalle, text='← Todos los lotes',
-            command=self._volver_a_historial, style='Secondary.TButton',
+            navegacion_detalle, text='← Volver a todos los lotes',
+            command=self._volver_a_historial, style='Primary.TButton',
         )
         self.btn_volver_historial.pack(side='left', padx=(0, ESPACIO_M))
+        self.lbl_ruta_detalle = ttk.Label(
+            navegacion_detalle, style='Estado.TLabel', anchor='w',
+        )
+        self.lbl_ruta_detalle.pack(side='left', fill='x', expand=True)
+        self._marco_botones_detalle = tk.Frame(navegacion_detalle, bg=SUPERFICIE)
+        self._marco_botones_detalle.pack(side='right')
         area_detalle = ttk.Frame(marco_detalle, style='Tarjeta.TFrame')
         area_detalle.grid(row=1, column=0, sticky='nsew')
         area_detalle.columnconfigure(0, weight=1)
@@ -945,13 +1107,13 @@ class PanelLotes(ttk.Frame):
             ('actividad', 'Actividad'),
         ):
             boton = tk.Button(
-                navegacion_detalle, text=etiqueta,
+                self._marco_botones_detalle, text=etiqueta,
                 command=lambda nombre=clave: self._mostrar_detalle(nombre),
                 anchor='w', padx=8, pady=6, bd=0, relief='flat',
                 cursor='hand2', font=(FUENTE, 9, 'bold'),
                 bg=SUPERFICIE, fg=TEXTO_SECUNDARIO,
                 activebackground=SUPERFICIE_ALT,
-                activeforeground=PRIMARIO, highlightthickness=0,
+                activeforeground=TEXTO_PRIMARIO, highlightthickness=0,
             )
             boton.pack(side='left', padx=(0, ESPACIO_XS))
             self._detalle_botones[clave] = boton
@@ -1039,8 +1201,8 @@ class PanelLotes(ttk.Frame):
         acciones.columnconfigure((0, 1), weight=1, uniform='acciones')
         self.btn_iniciar = ttk.Button(acciones, text='Iniciar migración', command=self._iniciar)
         self.btn_detener = ttk.Button(acciones, text='Detener migración', command=self._detener)
-        self.btn_reprocesar = ttk.Button(acciones, text='Reprocesar pendientes', command=self._reprocesar)
-        self.btn_exportar = ttk.Button(acciones, text='Exportar MARC21', command=self._exportar)
+        self.btn_reprocesar = ttk.Button(acciones, text='Completar fichas pendientes', command=self._reprocesar)
+        self.btn_exportar = ttk.Button(acciones, text='Descargar fichas', command=self._exportar)
         self.btn_revisar_detalle = ttk.Button(acciones, text='Revisar fichas', command=self._revisar)
         self.btn_revisar_incidencias = ttk.Button(
             self.detalle_incidencias, text='Revisar fichas del lote', command=self._revisar,
@@ -1051,8 +1213,8 @@ class PanelLotes(ttk.Frame):
         )
         self.aviso_destino_revision.grid(row=3, column=0, sticky='w')
         self.aviso_destino_revision.grid_remove()
-        self.btn_incidencias = ttk.Button(acciones, text='Ver incidencias', command=self._incidencias)
-        self.btn_resumen = ttk.Button(acciones, text='Guardar reporte', command=self._resumen)
+        self.btn_incidencias = ttk.Button(acciones, text='Ver problemas', command=self._incidencias)
+        self.btn_resumen = ttk.Button(acciones, text='Descargar informe', command=self._resumen)
         for indice, boton in enumerate((
             self.btn_iniciar, self.btn_detener, self.btn_reprocesar, self.btn_exportar,
             self.btn_incidencias, self.btn_revisar_detalle,
@@ -1081,6 +1243,7 @@ class PanelLotes(ttk.Frame):
             raise ValueError(f'Vista de historial no reconocida: {pagina}')
         self._historial_pagina_actual = pagina
         self._historial_paginas[pagina].tkraise()
+        self._notificar_ruta()
 
     def _volver_a_historial(self):
         self._mostrar_pagina_historial('lista')
@@ -1095,10 +1258,11 @@ class PanelLotes(ttk.Frame):
         for nombre, boton in self._detalle_botones.items():
             seleccionada = nombre == clave
             boton.configure(
-                bg=SUPERFICIE if seleccionada else SUPERFICIE_ALT,
-                fg=PRIMARIO if seleccionada else TEXTO_SECUNDARIO,
+                bg=PRIMARIO_SUAVE if seleccionada else SUPERFICIE_ALT,
+                fg=TEXTO_PRIMARIO if seleccionada else TEXTO_SECUNDARIO,
                 font=(FUENTE, 9, 'bold' if seleccionada else 'normal'),
             )
+        self._notificar_ruta()
 
     def _consultar_bloqueos_anteriores(self):
         lote = self.lote_actual()
@@ -1130,7 +1294,7 @@ class PanelLotes(ttk.Frame):
         for nombre, (boton, indicador, simbolo) in self._vistas_botones.items():
             seleccionada = nombre == clave
             fondo = SUPERFICIE if seleccionada else FONDO
-            color = PRIMARIO if seleccionada else TEXTO_SECUNDARIO
+            color = TEXTO_PRIMARIO if seleccionada else TEXTO_SECUNDARIO
             boton.configure(
                 bg=fondo, fg=color,
                 font=(FUENTE, TAM_CAMPO_ETIQUETA,
@@ -1139,6 +1303,50 @@ class PanelLotes(ttk.Frame):
             boton.master.configure(bg=fondo)
             indicador.configure(bg=PRIMARIO if seleccionada else FONDO)
             colorear_icono(simbolo, color, fondo)
+        self._notificar_ruta()
+
+    def ruta_actual(self):
+        vista = getattr(self, '_vista_actual', 'historial')
+        nombres_vista = {
+            'resumen': 'Resumen',
+            'historial': 'Historial',
+            'analisis': 'Análisis',
+        }
+        if vista != 'historial':
+            return f'Inicio / {nombres_vista.get(vista, "Panel")}'
+        pagina = getattr(self, '_historial_pagina_actual', 'lista')
+        if pagina == 'lista':
+            return 'Inicio / Historial / Todos los lotes'
+        lote = self.lote_actual()
+        if pagina == 'revision':
+            return (
+                f'Inicio / Historial / {lote.id} / Revisión de fichas'
+                if lote else 'Inicio / Historial / Revisión de fichas'
+            )
+        if lote:
+            secciones = {
+                'resumen': 'Resumen',
+                'incidencias': 'Incidencias',
+                'actividad': 'Actividad',
+            }
+            return (
+                f'Inicio / Historial / {lote.id} / '
+                f'{secciones.get(getattr(self, "_detalle_actual", "resumen"), "Resumen")}'
+            )
+        return 'Inicio / Historial / Detalle del lote'
+
+    def _notificar_ruta(self):
+        if (hasattr(self, 'lbl_ruta_detalle')
+                and getattr(self, '_historial_pagina_actual', None) == 'detalle'):
+            lote = self.lote_actual()
+            seccion = {
+                'resumen': 'Resumen',
+                'incidencias': 'Incidencias',
+                'actividad': 'Actividad',
+            }.get(getattr(self, '_detalle_actual', 'resumen'), 'Resumen')
+            self.lbl_ruta_detalle.configure(
+                text=(f'Lote {lote.id}  ›  {seccion}' if lote else 'Selecciona un lote'),
+            )
 
     def _cambiar_modo(self):
         self.seleccionado = None
@@ -1166,12 +1374,25 @@ class PanelLotes(ttk.Frame):
                 and self.politica(None, False).get('exportar_historial')
             ) else 'disabled',
         )
-        self.btn_nueva_migracion.configure(
-            state='normal' if (
-                not self.demo.get()
-                and self.politica(None, False).get('nueva_migracion', False)
-            ) else 'disabled',
+        exportacion_disponible = bool(
+            not self.demo.get() and self.lotes
+            and self.politica(None, False).get('exportar_historial')
         )
+        if exportacion_disponible:
+            self.btn_exportar_historial.pack(side='left', padx=(0, ESPACIO_S))
+        else:
+            self.btn_exportar_historial.pack_forget()
+        nueva_disponible = bool(
+            not self.demo.get()
+            and self.politica(None, False).get('nueva_migracion', False)
+        )
+        self.btn_nueva_migracion.configure(
+            state='normal' if nueva_disponible else 'disabled',
+        )
+        if nueva_disponible:
+            self.btn_nueva_migracion.pack(side='left')
+        else:
+            self.btn_nueva_migracion.pack_forget()
         self._pintar_grafico()
         if seleccionar and not self.demo.get():
             self.seleccionado = seleccionar
@@ -1243,7 +1464,7 @@ class PanelLotes(ttk.Frame):
         if not etiquetas:
             self.grafico.create_text(
                 ancho / 2, alto / 2, text='No hay datos para mostrar.',
-                fill=TEXTO_SECUNDARIO, font=('Segoe UI', 11), anchor='center',
+                fill=TEXTO_SECUNDARIO, font=(FUENTE, 11), anchor='center',
             )
             return
         maximo = max(valores, default=0) or 1
@@ -1254,7 +1475,7 @@ class PanelLotes(ttk.Frame):
             y = 16 + indice * espacio
             self.grafico.create_text(
                 margen_izquierdo - 12, y + 9, text=etiqueta,
-                fill=TEXTO_SECUNDARIO, font=('Segoe UI', 9), anchor='e',
+                fill=TEXTO_SECUNDARIO, font=(FUENTE, TAM_CUERPO), anchor='e',
                 width=margen_izquierdo - 20,
             )
             self.grafico.create_rectangle(
@@ -1269,7 +1490,7 @@ class PanelLotes(ttk.Frame):
                 )
             self.grafico.create_text(
                 margen_izquierdo + ancho_barra + 10, y + 9,
-                text=f'{valor:,}', fill=color, font=('Segoe UI', 9, 'bold'),
+                text=f'{valor:,}', fill=color, font=(FUENTE, TAM_CUERPO, 'bold'),
                 anchor='w',
             )
 
@@ -1340,6 +1561,8 @@ class PanelLotes(ttk.Frame):
     def _pintar_tabla(self):
         seleccion_anterior = self.seleccionado
         self.tabla.delete(*self.tabla.get_children())
+        for estado, colores in COLORES_ESTADO_LOTE.items():
+            self.tabla.tag_configure(estado, foreground=colores['texto'])
         consulta = self.consulta.get().strip().casefold()
         visibles = []
         lotes_visibles = filtrar_lotes(
@@ -1349,7 +1572,16 @@ class PanelLotes(ttk.Frame):
         for lote in lotes_visibles:
             if consulta and consulta not in (lote.id + ' ' + lote.fuente).casefold():
                 continue
-            self.tabla.insert('', 'end', iid=lote.id, values=(f'{lote.id} · {os.path.basename(lote.fuente)}', ESTADOS[lote.estado], f'{lote.progreso:g} %', f'{lote.total_recibidos:,}'), tags=(lote.estado,))
+            self.tabla.insert(
+                '', 'end', iid=lote.id,
+                values=(
+                    f'{lote.id} · {os.path.basename(lote.fuente)}',
+                    ESTADOS[lote.estado], f'{lote.progreso:g} %',
+                    f'{lote.total_recibidos:,}', f'{lote.total_objetivo:,}',
+                    f'{lote.correctos:,}',
+                ),
+                tags=(lote.estado,),
+            )
             visibles.append(lote.id)
         if self.seleccionado in visibles:
             self.tabla.selection_set(self.seleccionado)
@@ -1360,7 +1592,7 @@ class PanelLotes(ttk.Frame):
         if self.seleccionado != seleccion_anterior:
             self._pintar_detalle()
         self.sin_lotes.config(
-            text=('Aún no hay lotes. Ve a «1 Conexión» para validar tu archivo Access.'
+            text=('Aún no hay lotes. Ve a «Conexión» para revisar el archivo del catálogo.'
                   if not self.lotes else
                   f'{len(visibles)} de {len(self.lotes)} lotes visibles. '
                   'Selecciona uno y pulsa «Ver detalle»; también puedes hacer doble clic.')
@@ -1391,15 +1623,21 @@ class PanelLotes(ttk.Frame):
             animar_valor(self.barra, 0)
             self._actualizar_texto_lote('incidencias', '')
             self._actualizar_texto_lote('actividad', '')
+            self.btn_abrir_detalle.master.grid_remove()
         else:
+            self.btn_abrir_detalle.master.grid()
             self.identificador.config(text=lote.id)
             self.nombre.config(text=os.path.basename(lote.fuente))
+            self.btn_reprocesar.configure(
+                text=('Completar fichas pendientes'
+                      if lote.pendientes else 'Reintentar fichas con error'),
+            )
             colores_estado = {
-                'en_espera': '#777078',
-                'en_proceso': '#6d0c2e',
-                'concluido': '#367963',
-                'con_incidencias': '#a36d23',
-                'detenido': '#956c42',
+                'en_espera': TEXTO_ESTADO_ESPERA,
+                'en_proceso': TEXTO_PRIMARIO,
+                'concluido': EXITO,
+                'con_incidencias': ADVERTENCIA,
+                'detenido': ERROR,
             }
             self.estado.config(
                 text=ESTADOS[lote.estado],
@@ -1421,23 +1659,23 @@ class PanelLotes(ttk.Frame):
             self.conteos.config(text=(
                 f'Procesadas  {lote.procesados:,} / {lote.total_objetivo:,}  ·  {lote.progreso:g} %\n'
                 f'Ejemplares guardados  {lote.ejemplares:,}'
-                + (f'\nConvertidas con bloqueo MARC al migrar  {bloqueos:,}' if bloqueos is not None else '')
+                + (f'\nGuardadas con errores por corregir  {bloqueos:,}' if bloqueos is not None else '')
             ))
             for campo, valor in self.metricas_lote.items():
                 valor.config(text=f'{getattr(lote, campo):,}')
             pasos = {
                 'en_espera': 'Valida las conexiones y ejecuta este lote.',
                 'en_proceso': 'Migración en curso. El avance se actualiza automáticamente.',
-                'concluido': 'Listo para revisar o exportar. No se ha importado a Koha.',
-                'con_incidencias': 'Abre Revisar fichas para ver la validación actual. Las advertencias permiten exportar.',
+                'concluido': 'Migración terminada. Revisa las fichas y confirma la revisión para descargarlas.',
+                'con_incidencias': 'Revisa las fichas y confirma la revisión antes de descargarlas. Consulta los problemas si los hay.',
                 'detenido': 'Avance conservado. Este lote no se reanuda automáticamente.',
             }
             siguiente = pasos[lote.estado]
             if lote.procesados and not lote.correctos:
                 if lote.errores:
-                    siguiente = 'Consulta los rechazos de la migración y reprocesa el lote una vez resuelta la causa.'
+                    siguiente = 'Revisa las fichas que no se pudieron guardar y vuelve a intentar cuando se resuelva el problema.'
                 elif lote.omitidos:
-                    siguiente = 'Las fichas procesadas ya existían. Abre el lote que las convirtió para revisarlas.'
+                    siguiente = 'Las fichas ya estaban guardadas. Abre el lote anterior para revisarlas.'
             elif lote.correctos and not self.politica(lote, self.demo.get())['revision']:
                 siguiente += ' Para editar, usa el destino del lote y un perfil de Revisión, Aprobación o Administración.'
             if lote.lote_origen:
@@ -1458,20 +1696,61 @@ class PanelLotes(ttk.Frame):
             )
             self._actualizar_texto_lote('actividad', tecnico + eventos)
         politica = self.politica(lote, self.demo.get())
-        principal = next((accion for accion in (
-            'detener', 'iniciar', 'exportar', 'incidencias', 'reprocesar', 'revision', 'resumen',
-        ) if politica[accion]), None)
-        for accion, boton in (
+        if lote and lote.revision_confirmada_en and not self.demo.get():
+            self.siguiente.configure(text=(
+                'Revisión confirmada. Ya puedes descargar las fichas.'
+                if politica['exportar']
+                else 'La revisión quedó registrada, pero aún no se pueden descargar las fichas. Atiende los problemas del lote.'
+            ))
+        principal = next(
+            (accion for accion in ('detener', 'iniciar') if politica[accion]),
+            None,
+        )
+        if principal is None and politica['exportar']:
+            principal = 'exportar'
+        elif principal is None and politica['revision'] and not (
+                lote and lote.revision_confirmada_en):
+            principal = 'revision'
+        elif principal is None:
+            principal = next(
+                (accion for accion in ('incidencias', 'reprocesar', 'resumen')
+                 if politica[accion]),
+                None,
+            )
+        botones_accion = (
             ('iniciar', self.btn_iniciar), ('detener', self.btn_detener),
             ('reprocesar', self.btn_reprocesar),
-            ('exportar', self.btn_exportar), ('revision', self.btn_revisar),
+            ('exportar', self.btn_exportar),
             ('incidencias', self.btn_incidencias), ('resumen', self.btn_resumen),
-            ('revision', self.btn_revisar_detalle), ('revision', self.btn_revisar_incidencias),
-        ):
+            ('revision', self.btn_revisar_detalle),
+        )
+        visibles = []
+        for accion, boton in botones_accion:
+            if politica[accion]:
+                visibles.append((accion, boton))
+            else:
+                boton.configure(state='disabled')
+                boton.grid_remove()
+        for indice, (accion, boton) in enumerate(visibles):
             boton.configure(
-                state='normal' if politica[accion] else 'disabled',
+                state='normal',
                 style='Primary.TButton' if accion == principal else 'TButton',
             )
+            boton.grid(
+                row=indice // 2, column=indice % 2, sticky='ew',
+                columnspan=1, padx=(0, ESPACIO_S), pady=ESPACIO_XS,
+            )
+        if politica['revision']:
+            self.btn_revisar.master.grid()
+            self.btn_revisar.configure(state='normal')
+            self.btn_revisar_incidencias.grid()
+        else:
+            self.btn_revisar.master.grid_remove()
+            self.btn_revisar_incidencias.grid_remove()
+            self.btn_revisar.configure(state='disabled')
+        self.btn_revisar_incidencias.configure(
+            state='normal' if politica['revision'] else 'disabled',
+        )
         self.btn_nueva_migracion.configure(
             state='normal' if politica.get('nueva_migracion', False) else 'disabled',
         )
@@ -1488,6 +1767,7 @@ class PanelLotes(ttk.Frame):
         self.btn_detener.configure(text='Deteniendo…' if solicitada else 'Detener migración')
         if solicitada:
             self.siguiente.configure(text='Detención solicitada. Se terminará la ficha u operación en curso antes de guardar el último avance.')
+        self._notificar_ruta()
 
     def _actualizar_texto_lote(self, clave, contenido):
         texto = getattr(self, f'txt_{clave}_lote')
@@ -1536,12 +1816,15 @@ class PanelLotes(ttk.Frame):
         ventana.grid(row=0, column=0, sticky='nsew')
         self._historial_paginas['revision'] = ventana
         ventana.columnconfigure(0, weight=1)
-        ventana.rowconfigure(1, weight=1)
+        ventana.rowconfigure(2, weight=1)
+        ruta_revision = ttk.Frame(ventana, style='Panel.TFrame')
+        ruta_revision.grid(row=0, column=0, sticky='ew', padx=ESPACIO_M, pady=(0, ESPACIO_S))
+        ruta_revision.columnconfigure(1, weight=1)
         cabecera_revision = ttk.Frame(ventana, style='Panel.TFrame')
-        cabecera_revision.grid(row=0, column=0, sticky='ew', padx=ESPACIO_M)
+        cabecera_revision.grid(row=1, column=0, sticky='ew', padx=ESPACIO_M)
         cabecera_revision.columnconfigure(1, weight=1)
         crear_icono(
-            cabecera_revision, 'file', color=PRIMARIO, size=24, fondo=FONDO,
+            cabecera_revision, 'file', color=TEXTO_PRIMARIO, size=24, fondo=FONDO,
         ).grid(row=0, column=0, rowspan=2, sticky='w', padx=(0, ESPACIO_S))
         ttk.Label(
             cabecera_revision, text='Revisión individual de fichas',
@@ -1568,10 +1851,53 @@ class PanelLotes(ttk.Frame):
                 raiz.state('normal')
                 raiz.geometry(geometria_previa)
 
+        def confirmar_revision():
+            if self.confirmar_revision is None:
+                messagebox.showerror(
+                    'No se pudo confirmar la revisión',
+                    'No está disponible la confirmación de revisión. Actualiza la pantalla e inténtalo de nuevo.',
+                    parent=ventana,
+                )
+                return
+            if not messagebox.askyesno(
+                'Confirmar revisión',
+                f'¿Confirmas que terminaste de revisar el lote {lote.id}? '
+                'Al confirmarlo, podrás descargar sus fichas.',
+                parent=ventana,
+            ):
+                return
+            try:
+                self.confirmar_revision(lote.id)
+            except Exception as exc:
+                messagebox.showerror(
+                    'No se pudo confirmar la revisión',
+                    mensaje_error(exc, 'No se guardó la confirmación. Comprueba tu acceso y vuelve a intentarlo.'),
+                    parent=ventana,
+                )
+                return
+            cerrar_revision()
+            self.actualizar(seleccionar=lote.id)
+
         ttk.Button(
-            cabecera_revision, text='← Volver al lote',
-            command=cerrar_revision, style='Secondary.TButton',
-        ).grid(row=0, column=2, sticky='e', padx=(ESPACIO_M, 0))
+            ruta_revision, text='← Volver al lote',
+            command=cerrar_revision, style='Primary.TButton',
+        ).grid(row=0, column=0, sticky='w', padx=(0, ESPACIO_M))
+        ttk.Label(
+            ruta_revision,
+            text=f'Inicio  ›  Historial  ›  {lote.id}  ›  Revisión',
+            style='Estado.TLabel',
+        ).grid(row=0, column=1, sticky='w')
+        puede_confirmar_revision = bool(
+            self.confirmar_revision is not None
+            and self.politica(lote, self.demo.get())['revision']
+            and lote.estado in ('concluido', 'con_incidencias')
+            and not lote.pendientes and lote.correctos
+        )
+        if puede_confirmar_revision:
+            ttk.Button(
+                ruta_revision, text='Confirmar revisión',
+                command=confirmar_revision, style='Secondary.TButton',
+            ).grid(row=0, column=2, sticky='e', padx=(ESPACIO_M, 0))
         navegacion_pagina = ttk.Frame(cabecera_revision, style='Panel.TFrame')
         navegacion_pagina.grid(row=1, column=2, sticky='e', padx=(ESPACIO_M, 0))
         navegacion_pagina.columnconfigure(1, weight=1)
@@ -1579,7 +1905,7 @@ class PanelLotes(ttk.Frame):
         estado_pagina.grid(row=0, column=1, sticky='ew', padx=ESPACIO_XS)
 
         area = ttk.Panedwindow(ventana, orient='horizontal')
-        area.grid(row=1, column=0, sticky='nsew', padx=12, pady=8)
+        area.grid(row=2, column=0, sticky='nsew', padx=12, pady=8)
         listado = ttk.Frame(area, padding=10, style='Tarjeta.TFrame')
         detalle = ttk.Frame(area, padding=10, style='Tarjeta.TFrame')
         area.add(listado, weight=1)
@@ -1609,7 +1935,7 @@ class PanelLotes(ttk.Frame):
         encabezado_lista = ttk.Frame(listado, style='Tarjeta.TFrame')
         encabezado_lista.grid(row=0, column=0, sticky='ew', pady=(0, 8))
         crear_icono(
-            encabezado_lista, 'database', color=PRIMARIO, size=18,
+            encabezado_lista, 'database', color=TEXTO_PRIMARIO, size=18,
             fondo=SUPERFICIE,
         ).pack(side='left', padx=(0, ESPACIO_XS))
         ttk.Label(
@@ -1639,7 +1965,7 @@ class PanelLotes(ttk.Frame):
         encabezado_registro.grid(row=0, column=0, sticky='ew', pady=(0, 8))
         encabezado_registro.columnconfigure(1, weight=1)
         crear_icono(
-            encabezado_registro, 'file', color=PRIMARIO, size=18,
+            encabezado_registro, 'file', color=TEXTO_PRIMARIO, size=18,
             fondo=SUPERFICIE,
         ).grid(row=0, column=0, sticky='w', padx=(0, ESPACIO_XS))
         lbl_registro = ttk.Label(
@@ -1659,7 +1985,7 @@ class PanelLotes(ttk.Frame):
         marco_campos = ttk.Frame(vistas_detalle, padding=8)
         marco_ejemplares = ttk.Frame(vistas_detalle, padding=8)
         marco_xml = ttk.Frame(vistas_detalle, padding=8)
-        vistas_detalle.add(marco_campos, text='▤  Campos MARC21')
+        vistas_detalle.add(marco_campos, text='▤  Datos bibliográficos')
         tab_issues = ttk.Frame(vistas_detalle, padding=8)
         tab_issues.columnconfigure(0, weight=1)
         tab_issues.rowconfigure(0, weight=1)
@@ -1670,7 +1996,7 @@ class PanelLotes(ttk.Frame):
         texto_issues.configure(yscrollcommand=scroll_issues.set, state='disabled')
         vistas_detalle.add(tab_issues, text='Incidencias de la ficha')
         vistas_detalle.add(marco_ejemplares, text='▦  Ejemplares')
-        vistas_detalle.add(marco_xml, text='<>  MARCXML')
+        vistas_detalle.add(marco_xml, text='<>  Vista completa')
         for marco in (marco_campos, marco_ejemplares, marco_xml):
             marco.columnconfigure(0, weight=1)
         marco_campos.rowconfigure(0, weight=1)
@@ -1683,8 +2009,8 @@ class PanelLotes(ttk.Frame):
         )
         for columna, titulo, ancho in (
             ('etiqueta', 'Campo', 75),
-            ('indicadores', 'Indicadores', 90),
-            ('contenido', 'Contenido / subcampos', 340),
+            ('indicadores', 'Detalle', 90),
+            ('contenido', 'Contenido', 340),
         ):
             tabla_campos.heading(columna, text=titulo)
             tabla_campos.column(
@@ -1708,7 +2034,7 @@ class PanelLotes(ttk.Frame):
         campos_ejemplar = (
             ('num_adqui', 'Núm. adquisición'),
             ('biblioteca', 'Biblioteca'),
-            ('branch_koha', 'Sucursal Koha'),
+            ('branch_koha', 'Sucursal de destino'),
             ('volumen', 'Volumen'),
             ('ejemplar', 'Ejemplar'),
             ('tomo', 'Tomo'),
@@ -1741,8 +2067,8 @@ class PanelLotes(ttk.Frame):
 
         texto_xml = tk.Text(
             marco_xml, wrap='none', font=('Consolas', 10),
-            background='#fbfaf9', foreground='#302a31',
-            insertbackground='#6d0c2e', relief='flat',
+            background=FONDO_CAMPO_TEXTO, foreground=TEXTO,
+            insertbackground=TEXTO_PRIMARIO, relief='flat',
             padx=10, pady=8,
         )
         texto_xml.grid(row=0, column=0, sticky='nsew')
@@ -1764,7 +2090,7 @@ class PanelLotes(ttk.Frame):
             posicion = len(parent.winfo_children()) - 1
             grupo.grid(row=posicion // 2, column=posicion % 2, sticky='w', padx=(0, ESPACIO_S), pady=2)
             icono = crear_icono(
-                grupo, nombre_icono, color=PRIMARIO, size=16, fondo=SUPERFICIE,
+                grupo, nombre_icono, color=TEXTO_PRIMARIO, size=16, fondo=SUPERFICIE,
             )
             icono.pack(side='left', padx=(0, ESPACIO_XS))
             boton = ttk.Button(
@@ -1790,7 +2116,7 @@ class PanelLotes(ttk.Frame):
             encabezado.grid(row=0, column=0, sticky='ew', padx=ESPACIO_M)
             encabezado.columnconfigure(1, weight=1)
             crear_icono(
-                encabezado, nombre_icono, color=PRIMARIO, size=24, fondo=FONDO,
+                encabezado, nombre_icono, color=TEXTO_PRIMARIO, size=24, fondo=FONDO,
             ).grid(row=0, column=0, sticky='w', padx=(0, ESPACIO_S))
             ttk.Label(
                 encabezado, text=titulo, style='Titulo.Panel.TLabel',
@@ -1825,7 +2151,6 @@ class PanelLotes(ttk.Frame):
             if registro is None:
                 return
             registro_seleccionado[0] = registro
-            boton_reparar.configure(state='disabled')
             boton_observaciones.configure(
                 state='normal' if self.politica(
                     lote, self.demo.get(),
@@ -1842,7 +2167,7 @@ class PanelLotes(ttk.Frame):
             vistas_detalle.tab(tab_issues, text=f'Incidencias ({len(issues)})')
             lbl_registro.config(
                 text=f'Ficha {registro["id_ficha_acceso"]} · '
-                     f'MARC 001: {registro.get("id_control") or "Sin valor"} · '
+                     f'Código de registro: {registro.get("id_control") or "Sin valor"} · '
                      f'{estado_ficha(issues)}',
             )
             tabla_campos.delete(*tabla_campos.get_children())
@@ -1855,18 +2180,15 @@ class PanelLotes(ttk.Frame):
                 campos, aviso = campos_para_revision(registro)
             except ValueError as exc:
                 campos = []
-                aviso = f'No se pudieron cargar los campos MARC: {exc}'
+                aviso = 'No se pudieron mostrar los datos de esta ficha.'
                 tabla_campos.insert(
                     '', 'end',
-                    values=('—', '—', 'Campos MARC no disponibles para esta ficha.'),
+                    values=('—', '—', 'Datos no disponibles para esta ficha.'),
                 )
             lbl_aviso_registro.config(
                 text=aviso,
                 foreground=ADVERTENCIA if aviso else TEXTO_MUTADO,
             )
-            if aviso and self.politica(
-                    lote, self.demo.get()).get('proponer_correccion'):
-                boton_reparar.configure(state='normal')
             if campos:
                 for campo in campos:
                     tabla_campos.insert(
@@ -1885,27 +2207,25 @@ class PanelLotes(ttk.Frame):
                     recuperados_marc = bool(ejemplares)
                 except ValueError as exc:
                     lbl_estado_ejemplares.config(
-                        text=f'No se pudieron consultar ejemplares: {exc}',
-                        foreground='#a36d23',
+                        text='No se pudieron mostrar los ejemplares de esta ficha. Revisa sus datos.',
+                        foreground=ADVERTENCIA,
                     )
             if registro.get('estado') == 'VALIDADO' and not recuperados_marc and ejemplares:
-                lbl_estado_ejemplares.config(text='Ejemplares del origen. Los campos 952 en la pestaña MARC21 muestran la versión aprobada para exportar.')
+                lbl_estado_ejemplares.config(text='Se muestran los ejemplares del archivo original. En «Datos bibliográficos» puedes consultar los datos preparados para descargar.')
             elif recuperados_marc:
                 lbl_estado_ejemplares.config(
-                    text='No hay filas guardadas en la tabla de ejemplares. '
-                         'Se muestran los datos disponibles del campo MARC 952; '
-                         'los datos originales de Access no se pueden recuperar desde aquí.',
-                    foreground='#a36d23',
+                    text='No hay ejemplares guardados por separado. Se muestran los datos disponibles de la ficha; los datos originales del archivo no se pueden recuperar desde aquí.',
+                    foreground=ADVERTENCIA,
                 )
             elif ejemplares:
                 lbl_estado_ejemplares.config(
-                    text=f'{len(ejemplares):,} ejemplar(es) recuperado(s) de MySQL.',
-                    foreground='#686168',
+                    text=f'{len(ejemplares):,} ejemplar(es) recuperado(s) del destino.',
+                    foreground=TEXTO_SECUNDARIO,
                 )
             elif not lbl_estado_ejemplares.cget('text'):
                 lbl_estado_ejemplares.config(
-                    text='No hay ejemplares guardados ni campos MARC 952 para esta ficha.',
-                    foreground='#686168',
+                    text='No hay ejemplares guardados para esta ficha.',
+                    foreground=TEXTO_SECUNDARIO,
                 )
             for indice, ejemplar in enumerate(ejemplares, start=1):
                 iid = f'ejemplar-{indice}'
@@ -1923,7 +2243,7 @@ class PanelLotes(ttk.Frame):
             texto_xml.delete('1.0', tk.END)
             texto_xml.insert(
                 '1.0', registro.get('marca_marcxml') or
-                'No hay MARCXML almacenado para esta ficha.',
+                'No hay una copia completa guardada para esta ficha.',
             )
             texto_xml.configure(state='disabled')
 
@@ -1996,7 +2316,7 @@ class PanelLotes(ttk.Frame):
             ).grid(row=2, column=0, sticky='w', padx=12, pady=(0, 4))
             texto_observacion = tk.Text(
                 dialogo, height=4, wrap='word',
-                font=('Segoe UI', 10), relief='solid', bd=1,
+                font=(FUENTE, TAM_CUERPO), relief='solid', bd=1,
             )
             texto_observacion.grid(
                 row=3, column=0, sticky='ew', padx=12,
@@ -2030,35 +2350,6 @@ class PanelLotes(ttk.Frame):
                 style='Primary.TButton', command=guardar_observacion,
             ).pack(side='right', padx=(0, 8))
             cargar_observaciones()
-
-        def proponer_reparacion_xml():
-            registro = registro_seleccionado[0]
-            if (registro is None or not self.politica(
-                    lote, self.demo.get()).get('proponer_correccion')):
-                return
-            try:
-                # La reparación desde ISO2709 queda pendiente de aprobación.
-                record = record_desde_iso2709(registro.get('marca_iso2709'))
-                marcxml, iso2709 = serializar_registro(record, perfil)
-                propuesta_id = self.proponer(
-                    lote.id, registro['id_ficha_acceso'], marcxml, iso2709,
-                    registro['huella_revision'],
-                )
-            except Exception as exc:
-                messagebox.showerror(
-                    'No se pudo proponer la reparación',
-                    mensaje_error(exc, 'No se pudo recuperar la ficha automáticamente. Abre la opción de corregir y revisa o completa sus campos.'),
-                    parent=ventana,
-                )
-                return
-            messagebox.showinfo(
-                'Reparación pendiente',
-                f'La corrección de la ficha '
-                f'{registro["id_ficha_acceso"]} quedó como propuesta '
-                f'#{propuesta_id}. Quedará guardada cuando se apruebe.',
-                parent=ventana,
-            )
-            cargar_pagina(inicio_pagina)
 
         def editar_registro():
             registro = registro_seleccionado[0]
@@ -2145,8 +2436,8 @@ class PanelLotes(ttk.Frame):
             )
             contenido_editor = tk.Text(
                 formulario, height=3, wrap='word',
-                font=('Consolas', 10), background='#fbfaf9',
-                foreground='#302a31', insertbackground='#6d0c2e',
+                font=(FUENTE_MONO, TAM_CUERPO), background=FONDO_CAMPO_TEXTO,
+                foreground=TEXTO, insertbackground=TEXTO_PRIMARIO,
                 relief='solid', bd=1, padx=7, pady=5,
             )
             contenido_editor.grid(
@@ -2156,11 +2447,31 @@ class PanelLotes(ttk.Frame):
 
             campos_editables = list(record.fields)
 
+            def firma_registro(registro_marc):
+                campos = []
+                for campo in registro_marc.fields:
+                    if campo.is_control_field():
+                        indicadores = ()
+                        contenido = campo.data
+                    else:
+                        indicadores = tuple(campo.indicators)
+                        contenido = tuple(
+                            (subcampo.code, subcampo.value)
+                            for subcampo in campo.subfields
+                        )
+                    campos.append((campo.tag, indicadores, contenido))
+                return str(registro_marc.leader), tuple(campos)
+
+            firma_original = firma_registro(record)
+
             def registro_editado():
                 propuesta = Record(force_utf8=True)
                 propuesta.leader = leader_var.get()
                 propuesta.fields = list(campos_editables)
                 return propuesta
+
+            def hay_cambios():
+                return firma_registro(registro_editado()) != firma_original
 
             def presentar_campos(seleccionar=None):
                 tabla_edicion.delete(*tabla_edicion.get_children())
@@ -2184,25 +2495,26 @@ class PanelLotes(ttk.Frame):
                 primero = next((i for i in problemas if i.gravedad == ERROR_MARC), None)
                 aviso_editor.set(f'{estado_ficha(problemas)} · {len(problemas)} incidencias'
                                  + (f' · {primero.texto()}' if primero else ''))
-                if seleccionar is None:
-                    boton_duplicar.configure(state='disabled')
                 if seleccionar is not None and 0 <= seleccionar < len(campos_editables):
                     tabla_edicion.selection_set(str(seleccionar))
+                actualizar_modo_editor(seleccionar is not None)
 
             def limpiar_formulario():
                 tag_var.set('')
                 indicadores_var.set('')
                 contenido_editor.delete('1.0', tk.END)
-                tabla_edicion.selection_remove(*tabla_edicion.selection())
+                seleccion = tabla_edicion.selection()
+                if seleccion:
+                    tabla_edicion.selection_remove(*seleccion)
                 formulario_estado.config(text='')
-                boton_duplicar.configure(state='disabled')
+                actualizar_modo_editor(False)
 
             def seleccionar_campo(_evento=None):
                 seleccion = tabla_edicion.selection()
                 if not seleccion:
+                    limpiar_formulario()
                     return
                 campo = campos_editables[int(seleccion[0])]
-                boton_duplicar.configure(state='normal' if es_repetible(campo.tag, perfil) else 'disabled')
                 tag_var.set(campo.tag)
                 if campo.is_control_field():
                     indicadores_var.set('')
@@ -2219,6 +2531,7 @@ class PanelLotes(ttk.Frame):
                 actuales = [i for i in validar_ficha(registro_editado(), perfil)
                             if i.campo == campo.tag and i.ocurrencia in (0, num)]
                 formulario_estado.configure(text=actuales[0].texto() if actuales else '')
+                actualizar_modo_editor(True)
 
             def campo_validado(indice=None):
                 campo = campo_desde_editor(
@@ -2231,41 +2544,20 @@ class PanelLotes(ttk.Frame):
                     raise ValueError(f'{campo.tag} no es repetible.')
                 return campo
 
-            def agregar_campo():
+            def guardar_campo():
+                seleccion = tabla_edicion.selection()
+                indice = int(seleccion[0]) if seleccion else None
                 try:
-                    campo = campo_validado()
+                    campo = campo_validado(indice)
+                except ValueError as exc:
+                    messagebox.showerror('Campo no válido', mensaje_error(exc, 'Revisa el número del campo, sus indicadores y su contenido antes de guardarlo.'), parent=editor)
+                    return
+                if indice is None:
                     campos_editables.append(campo)
-                except ValueError as exc:
-                    messagebox.showerror('Campo no válido', mensaje_error(exc, 'Revisa el número del campo, sus indicadores y su contenido antes de guardarlo.'), parent=editor)
-                    return
-                presentar_campos(len(campos_editables) - 1)
-
-            def actualizar_campo():
-                seleccion = tabla_edicion.selection()
-                if not seleccion:
-                    messagebox.showwarning(
-                        'Selecciona un campo', 'Selecciona el campo de la ficha que deseas cambiar.',
-                        parent=editor,
-                    )
-                    return
-                try:
-                    campo = campo_validado(int(seleccion[0]))
-                except ValueError as exc:
-                    messagebox.showerror('Campo no válido', mensaje_error(exc, 'Revisa el número del campo, sus indicadores y su contenido antes de guardarlo.'), parent=editor)
-                    return
-                indice = int(seleccion[0])
-                campos_editables[indice] = campo
+                    indice = len(campos_editables) - 1
+                else:
+                    campos_editables[indice] = campo
                 presentar_campos(indice)
-
-            def duplicar_campo():
-                seleccion = tabla_edicion.selection()
-                if not seleccion:
-                    return
-                indice = int(seleccion[0])
-                campo = campos_editables[indice]
-                if es_repetible(campo.tag, perfil):
-                    campos_editables.insert(indice + 1, deepcopy(campo))
-                    presentar_campos(indice + 1)
 
             def eliminar_campo():
                 seleccion = tabla_edicion.selection()
@@ -2280,25 +2572,47 @@ class PanelLotes(ttk.Frame):
                 presentar_campos()
                 limpiar_formulario()
 
+            def nuevo_campo():
+                limpiar_formulario()
+
             tabla_edicion.bind('<<TreeviewSelect>>', seleccionar_campo)
             acciones_campo = ttk.Frame(editor, padding=(12, 8))
             acciones_campo.grid(row=4, column=0, sticky='ew')
-            ttk.Button(
-                acciones_campo, text='Agregar campo', command=agregar_campo,
-            ).pack(side='left', padx=(0, 6))
-            ttk.Button(
-                acciones_campo, text='Actualizar campo', command=actualizar_campo,
-            ).pack(side='left', padx=(0, 6))
-            ttk.Button(
-                acciones_campo, text='Eliminar campo', command=eliminar_campo,
-            ).pack(side='left')
-            boton_duplicar = ttk.Button(acciones_campo, text='Duplicar campo', command=duplicar_campo, state='disabled')
-            boton_duplicar.pack(side='left', padx=6)
+            acciones_campo.columnconfigure(3, weight=1)
+            boton_nuevo = ttk.Button(
+                acciones_campo, text='Nuevo campo', command=nuevo_campo,
+            )
+            boton_nuevo.grid(row=0, column=0, padx=(0, 6), sticky='w')
+            boton_nuevo.grid_remove()
+            boton_guardar = ttk.Button(
+                acciones_campo, text='Agregar campo', command=guardar_campo,
+            )
+            boton_guardar.grid(row=0, column=0, sticky='w')
+            boton_quitar = ttk.Button(
+                acciones_campo, text='Quitar campo', command=eliminar_campo,
+            )
+            boton_quitar.grid(row=0, column=2, padx=(6, 0), sticky='w')
+            boton_quitar.grid_remove()
             formulario_estado = ttk.Label(
                 acciones_campo, style='Panel.TLabel',
             )
-            formulario_estado.pack(side='left', padx=8)
+            formulario_estado.grid(row=0, column=3, padx=8, sticky='w')
             formulario_estado.configure(wraplength=280)
+
+            def actualizar_modo_editor(campo_seleccionado):
+                if campo_seleccionado:
+                    boton_nuevo.grid()
+                    boton_guardar.configure(text='Guardar cambios')
+                    boton_guardar.grid_configure(column=1, padx=(0, 6))
+                    boton_quitar.grid()
+                    formulario_estado.grid_configure(column=3)
+                else:
+                    boton_nuevo.grid_remove()
+                    boton_guardar.configure(text='Agregar campo')
+                    boton_guardar.grid_configure(column=0, padx=0)
+                    boton_quitar.grid_remove()
+                    formulario_estado.grid_configure(column=2)
+                actualizar_estado_envio()
 
             def enviar_propuesta():
                 seleccion = tabla_edicion.selection()
@@ -2307,52 +2621,57 @@ class PanelLotes(ttk.Frame):
                     try:
                         pendiente = campo_desde_editor(tag_var.get(), indicadores_var.get(), contenido_editor.get('1.0', 'end-1c'))
                         if pendiente != activo and str(pendiente) != str(activo):
-                            raise ValueError('Pulsa Actualizar campo antes de enviar los cambios.')
+                            raise ValueError('Guarda los cambios del campo antes de enviar.')
                     except ValueError as exc:
                         messagebox.showwarning('Campo pendiente', mensaje_error(exc, 'Revisa el campo que estás editando antes de enviar la corrección.'), parent=editor)
                         return
                 elif tag_var.get().strip() or contenido_editor.get('1.0', 'end-1c').strip():
                     messagebox.showwarning('Campo pendiente', 'Pulsa Agregar campo antes de enviar.', parent=editor)
                     return
+                if not hay_cambios():
+                    messagebox.showwarning(
+                        'Sin cambios',
+                        'Haz y guarda al menos un cambio antes de enviar la corrección.',
+                        parent=editor,
+                    )
+                    return
                 try:
                     marcxml, iso2709 = serializar_registro(registro_editado(), perfil)
-                    propuesta_id = self.proponer(
+                    self.proponer(
                         lote.id, registro['id_ficha_acceso'], marcxml, iso2709,
                         registro['huella_revision'],
                     )
                 except Exception as exc:
                     messagebox.showerror(
-                        'No se pudo proponer la corrección', mensaje_error(exc, 'No se pudo enviar la corrección. Pulsa «Validar ficha» para revisar los campos y comprueba la conexión antes de volver a intentarlo.'), parent=editor,
+                        'No se pudo proponer la corrección', mensaje_error(exc, 'No se pudo enviar la corrección. Revisa los campos marcados y comprueba la conexión antes de volver a intentarlo.'), parent=editor,
                     )
                     return
                 cerrar_pagina_auxiliar('editor', pagina_editor)
                 messagebox.showinfo(
                     'Corrección pendiente',
-                    f'La propuesta #{propuesta_id} quedó pendiente de revisión '
-                    'y aprobación. La ficha conservará sus datos actuales hasta que se apruebe.',
+                    'La corrección se envió y quedó pendiente de revisión. '
+                    'La ficha conservará sus datos actuales hasta que se apruebe.',
                     parent=ventana,
                 )
                 cargar_pagina(inicio_pagina)
 
+            def actualizar_estado_envio(*_):
+                cambios = hay_cambios()
+                boton_enviar.configure(state='normal' if cambios else 'disabled')
+                estado_envio.set(
+                    'Los cambios están listos para enviar.'
+                    if cambios else 'Guarda al menos un cambio para continuar.'
+                )
+
             barra_editor = ttk.Frame(editor, padding=(12, 6, 12, 12))
             barra_editor.grid(row=5, column=0, sticky='ew')
-            def validar_edicion():
-                try:
-                    issues = validar_ficha(registro_editado(), perfil)
-                    errores = [i for i in issues if i.gravedad == ERROR_MARC]
-                    campos = ', '.join(dict.fromkeys(i.campo for i in issues if i.campo))
-                    if errores:
-                        mensaje = 'La ficha necesita correcciones antes de guardarse o exportarse.'
-                    elif issues:
-                        mensaje = 'La ficha se puede exportar, pero hay datos que conviene revisar.'
-                    else:
-                        mensaje = 'La ficha está lista para exportar.'
-                    if campos:
-                        mensaje += f'\n\nRevisa estos campos: {campos}.'
-                    messagebox.showinfo(estado_ficha(issues), mensaje, parent=editor)
-                except ValueError as exc:
-                    messagebox.showerror('Cabecera no válida', mensaje_error(exc, 'Revisa los datos de la cabecera de la ficha antes de continuar.'), parent=editor)
-            ttk.Button(barra_editor, text='Validar ficha', command=validar_edicion).pack(side='left')
+            estado_envio = tk.StringVar(
+                value='Guarda al menos un cambio para continuar.',
+            )
+            ttk.Label(
+                barra_editor, textvariable=estado_envio,
+                style='Panel.TLabel', wraplength=360,
+            ).pack(side='left')
             fijo = record.get('008')
             if fijo and len(fijo.data or '') == 40 and fuente_catalogacion_008(fijo.data[39]) != fijo.data[39]:
                 def ajustar_fuente():
@@ -2365,16 +2684,18 @@ class PanelLotes(ttk.Frame):
                         messagebox.showwarning('Campo 008', 'El campo debe tener 40 caracteres.', parent=editor)
                         return
                     contenido_editor.replace('1.0', 'end-1c', valor[:39] + fuente_catalogacion_008(valor[39]))
-                    actualizar_campo()
+                    guardar_campo()
                 ttk.Button(barra_editor, text='Ajustar 008/39', command=ajustar_fuente).pack(side='left', padx=6)
             ttk.Button(
                 barra_editor, text='Volver a revisión',
                 command=lambda: cerrar_pagina_auxiliar('editor', pagina_editor),
             ).pack(side='right')
-            ttk.Button(
-                barra_editor, text='Enviar a aprobación',
+            boton_enviar = ttk.Button(
+                barra_editor, text='Enviar corrección',
                 style='Primary.TButton', command=enviar_propuesta,
-            ).pack(side='right', padx=(0, 8))
+            )
+            boton_enviar.pack(side='right', padx=(0, 8))
+            leader_var.trace_add('write', actualizar_estado_envio)
             pendiente = next((i for i in registro['incidencias_actuales'] if i.gravedad == ERROR_MARC
                               and i.campo.isdecimal()), None)
             indice = next((p for p, campo in enumerate(campos_editables)
@@ -2684,7 +3005,7 @@ class PanelLotes(ttk.Frame):
         if self.posicion_convertida:
             def ir_a_ficha():
                 nonlocal busqueda_pendiente
-                ficha = simpledialog.askinteger('Ir a ficha', 'Número de ficha de Access:', parent=ventana, minvalue=0)
+                ficha = simpledialog.askinteger('Ir a ficha', 'Número de ficha:', parent=ventana, minvalue=0)
                 if ficha is None:
                     return
                 if busqueda_pendiente is not None:
@@ -2724,10 +3045,6 @@ class PanelLotes(ttk.Frame):
         boton_observaciones = boton_con_icono(
             acciones_revision, 'activity', 'Observaciones',
             registrar_observacion, 'disabled',
-        )
-        boton_reparar = boton_con_icono(
-            acciones_revision, 'refresh', 'Proponer reparación XML',
-            proponer_reparacion_xml, 'disabled',
         )
         boton_editar = boton_con_icono(
             acciones_revision, 'settings', 'Corregir / proponer',
@@ -2778,9 +3095,13 @@ class PanelLotes(ttk.Frame):
         demostracion = self.demo.get()
         ruta = filedialog.asksaveasfilename(
             parent=self, title='Guardar reporte del lote',
-            initialfile=f'{"EJEMPLO-" if demostracion else ""}{lote.id}.csv',
-            defaultextension='.csv',
-            filetypes=[('Detalle por ficha CSV', '*.csv'), ('Resumen JSON', '*.json')],
+            initialfile=f'{"EJEMPLO_" if demostracion else "Informe_"}{lote.id}.html',
+            defaultextension='.html',
+            filetypes=[
+                ('Informe institucional HTML', '*.html'),
+                ('Detalle por ficha CSV', '*.csv'),
+                ('Resumen JSON', '*.json'),
+            ],
         )
         if not ruta:
             return

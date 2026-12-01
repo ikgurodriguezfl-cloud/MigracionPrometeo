@@ -110,6 +110,11 @@ class RevisionMarcTests(unittest.TestCase):
 
             panel._revisar()
             revision = panel._historial_paginas['revision']
+            botones_revision = {
+                w.cget('text') for w in descendientes(revision)
+                if isinstance(w, ttk.Button)
+            }
+            self.assertNotIn('Proponer reparación XML', botones_revision)
             with patch('panel_lotes.simpledialog.askinteger', return_value=2316):
                 pulsar(revision, 'Ir a ficha…')
             limite = time.monotonic() + 3
@@ -120,10 +125,39 @@ class RevisionMarcTests(unittest.TestCase):
             pulsar(revision, 'Corregir / proponer')
             root.update()
             editor = panel._historial_paginas['editor']
-            with patch('panel_lotes.messagebox.showinfo'), patch('panel_lotes.messagebox.showwarning'):
+            widgets = list(descendientes(editor))
+            botones = [w for w in widgets if isinstance(w, ttk.Button)]
+            textos = {w.cget('text') for w in botones}
+            self.assertNotIn('Duplicar campo', textos)
+            self.assertNotIn('Validar ficha', textos)
+            enviar = next(w for w in botones if w.cget('text') == 'Enviar corrección')
+            self.assertTrue(enviar.instate(['disabled']))
+
+            with patch('panel_lotes.messagebox.showinfo') as mostrar_confirmacion, \
+                    patch('panel_lotes.messagebox.showwarning'):
+                pulsar(editor, 'Nuevo campo')
+                root.update()
+                boton_agregar = next(w for w in descendientes(editor)
+                                     if isinstance(w, ttk.Button)
+                                     and w.cget('text') == 'Agregar campo')
+                boton_quitar = next(w for w in descendientes(editor)
+                                    if isinstance(w, ttk.Button)
+                                    and w.cget('text') == 'Quitar campo')
+                self.assertEqual(boton_agregar.winfo_manager(), 'grid')
+                self.assertEqual(boton_quitar.winfo_manager(), '')
+                tabla = next(w for w in descendientes(editor)
+                             if isinstance(w, ttk.Treeview)
+                             and w.cget('columns') == ('tag', 'indicadores', 'contenido', 'revision'))
+                campo_008 = next(iid for iid in tabla.get_children()
+                                 if tabla.item(iid, 'values')[0] == '008')
+                tabla.selection_set(campo_008)
+                root.update()
                 pulsar(editor, 'Ajustar 008/39')
                 root.update()
-                pulsar(editor, 'Enviar a aprobación')
+                self.assertFalse(enviar.instate(['disabled']))
+                pulsar(editor, 'Enviar corrección')
+            self.assertIn('se envió', mostrar_confirmacion.call_args.args[1])
+            self.assertNotIn('#1', mostrar_confirmacion.call_args.args[1])
             panel.proponer.assert_called_once()
             ident, num, xml, iso, huella = panel.proponer.call_args.args
             self.assertEqual((ident, num, huella), (lote.id, 2316, 'huella anterior'))

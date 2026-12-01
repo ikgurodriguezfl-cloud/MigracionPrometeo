@@ -6,9 +6,10 @@ from auth import AuthenticationService
 
 from ui_kit import (
     FONDO, SUPERFICIE, TEXTO, TEXTO_SECUNDARIO, TEXTO_INVERSO,
-    BORDE, PRIMARIO, ERROR, ADVERTENCIA, NOCHE,
+    BORDE, BORDE_ENFOQUE, PRIMARIO, PRIMARIO_SUAVE, TEXTO_PRIMARIO,
+    ERROR, ADVERTENCIA, NOCHE, TEXTO_SOBRE_NOCHE,
     FUENTE, TAM_CUERPO, ESPACIO_XS, ESPACIO_S, ESPACIO_M, ESPACIO_L, ESPACIO_XL,
-    instalar_estilos, crear_icono,
+    instalar_estilos, crear_icono, abrir_selector_contraste,
 )
 
 LOGIN_FONDO = FONDO
@@ -41,7 +42,7 @@ class LoginScreen:
         estilo.configure('LoginSurface.TFrame', background=LOGIN_FONDO)
         estilo.configure('LoginCard.TFrame', background=LOGIN_TARJETA)
         estilo.configure(
-            'LoginEyebrow.TLabel', background=LOGIN_TARJETA, foreground=PRIMARIO,
+            'LoginEyebrow.TLabel', background=LOGIN_TARJETA, foreground=TEXTO_PRIMARIO,
             font=(FUENTE, 9, 'bold'),
         )
         estilo.configure(
@@ -58,15 +59,15 @@ class LoginScreen:
         )
         estilo.configure(
             'LoginHint.TLabel', background=LOGIN_TARJETA, foreground=LOGIN_SECUNDARIO,
-            font=(FUENTE, 9),
+            font=(FUENTE, TAM_CUERPO),
         )
         estilo.configure(
-            'Login.TEntry', fieldbackground='#ffffff', foreground=LOGIN_TEXTO,
-            bordercolor=BORDE, focuscolor=PRIMARIO, padding=(9, 7),
+            'Login.TEntry', fieldbackground=SUPERFICIE, foreground=LOGIN_TEXTO,
+            bordercolor=BORDE, focuscolor=BORDE_ENFOQUE, padding=(9, 7),
         )
         estilo.configure(
             'Login.TCheckbutton', background=LOGIN_TARJETA, foreground=LOGIN_SECUNDARIO,
-            font=(FUENTE, 9),
+            font=(FUENTE, TAM_CUERPO),
         )
         estilo.map(
             'Login.TCheckbutton',
@@ -105,8 +106,8 @@ class LoginScreen:
         ).pack(anchor='w')
         tk.Label(
             marca,
-            text='Prepara tu información bibliográfica\npara trabajar con Koha.',
-            bg=LOGIN_OSCURO, fg='#c2c9d8', justify='left', anchor='w',
+            text='Prepara la información de tu catálogo\npara usarla en el sistema de destino.',
+            bg=LOGIN_OSCURO, fg=TEXTO_SOBRE_NOCHE, justify='left', anchor='w',
             font=(FUENTE, 11), pady=18,
         ).pack(anchor='w')
 
@@ -184,9 +185,26 @@ class LoginScreen:
         pie = ttk.Frame(acceso, style='LoginSurface.TFrame')
         pie.grid(row=2, column=0, sticky='ew', pady=(ESPACIO_M, 0))
         ttk.Label(
-            pie, text='Migración Access  ·  MARC21  ·  Koha',
+            pie, text='Migración de catálogos',
             style='LoginHint.TLabel',
-        ).pack(anchor='center')
+        ).pack(side='left')
+        control_contraste = tk.Frame(pie, bg=LOGIN_FONDO)
+        control_contraste.pack(side='right')
+        icono_contraste = crear_icono(
+            control_contraste, 'settings', color=TEXTO_PRIMARIO,
+            size=16, fondo=PRIMARIO_SUAVE,
+        )
+        icono_contraste.pack(side='left', padx=(ESPACIO_S, 0), pady=ESPACIO_XS)
+        boton_contraste = ttk.Button(
+            control_contraste, text='Contraste',
+            command=lambda: abrir_selector_contraste(self.root),
+            style='Contrast.TButton',
+        )
+        boton_contraste.pack(side='left')
+        icono_contraste.configure(cursor='hand2')
+        icono_contraste.bind(
+            '<Button-1>', lambda _evento: boton_contraste.invoke(),
+        )
 
         self.root.bind('<Return>', lambda _evento: self._iniciar_sesion())
 
@@ -195,9 +213,16 @@ class LoginScreen:
         frame.pack(fill='x', pady=ESPACIO_S)
         frame.columnconfigure(0, weight=1)
 
-        ttk.Label(frame, text=texto, style='LoginField.TLabel').pack(
-            anchor='w', pady=(0, ESPACIO_XS),
+        encabezado = ttk.Frame(frame, style='LoginCard.TFrame')
+        encabezado.pack(anchor='w', pady=(0, ESPACIO_XS))
+        icono_campo = crear_icono(
+            encabezado, 'lock' if show is not None else 'user',
+            color=TEXTO_PRIMARIO, size=15, fondo=LOGIN_TARJETA,
         )
+        icono_campo.pack(side='left', padx=(0, ESPACIO_XS))
+        ttk.Label(
+            encabezado, text=texto, style='LoginField.TLabel',
+        ).pack(side='left')
         entry = ttk.Entry(frame, show=show, style='Login.TEntry')
         entry.pack(fill='x', ipady=3)
         return entry
@@ -216,11 +241,17 @@ class LoginScreen:
     def _mostrar_login(self):
         self.entry_usuario = self._crear_campo('Usuario:')
         self.entry_contrasena = self._crear_campo('Contraseña:', show='*')
+        mostrar = ttk.Frame(self.form_frame, style='LoginCard.TFrame')
+        mostrar.pack(anchor='w', pady=(ESPACIO_XS, ESPACIO_S))
+        crear_icono(
+            mostrar, 'eye', color=TEXTO_SECUNDARIO, size=15,
+            fondo=LOGIN_TARJETA,
+        ).pack(side='left', padx=(0, ESPACIO_XS))
         ttk.Checkbutton(
-            self.form_frame, text='Mostrar contraseña',
+            mostrar, text='Mostrar contraseña',
             variable=self.mostrar_contrasena, command=self._alternar_contrasena,
             style='Login.TCheckbutton',
-        ).pack(anchor='w', pady=(ESPACIO_XS, ESPACIO_S))
+        ).pack(side='left')
         self.lbl_mensaje = ttk.Label(
             self.form_frame, text='', style='LoginHint.TLabel', wraplength=380,
         )

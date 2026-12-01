@@ -77,16 +77,22 @@ class AprobacionPropiaTests(unittest.TestCase):
             ), 'APROBADA' if aprobar else 'RECHAZADA')
             writer.conn.commit.assert_called_once()
 
-    def test_rechazo_propio_conserva_la_restriccion_existente(self):
+    def test_usuario_puede_rechazar_su_propia_propuesta(self):
         for perfil in ('Administracion', 'Aprobacion'):
-            writer, _ = self.escritor()
-            with self.assertRaisesRegex(AvisoUsuario, 'otra persona'):
-                writer.resolver_correccion(7, 'LOTE-1', 'ana', False, perfil_actual=perfil)
-            writer.conn.rollback.assert_called_once()
+            writer, cursor = self.escritor()
+            self.assertEqual(writer.resolver_correccion(
+                7, 'LOTE-1', 'ana', False, perfil_actual=perfil,
+            ), 'RECHAZADA')
+            writer.conn.commit.assert_called_once()
+            escrituras = [c.args for c in cursor.execute.call_args_list]
+            self.assertTrue(any(args == ('RECHAZADA', 'ana', 7) for _, args in escrituras))
+            self.assertFalse(any('UPDATE registros_marc' in sql for sql, _ in escrituras))
 
     def test_aplicacion_pasa_perfil_y_publica_permisos_por_propuesta(self):
         app = MigracionApp.__new__(MigracionApp)
-        app._validar_lote_revision = Mock(return_value=SimpleNamespace(id='LOTE-1'))
+        app._validar_lote_revision = Mock(return_value=SimpleNamespace(
+            id='LOTE-1', revision_confirmada_en=None,
+        ))
         app._usuario_actual = Mock(return_value='ana')
         app.historial_lotes = Mock()
         writer = Mock(config={})
@@ -94,15 +100,26 @@ class AprobacionPropiaTests(unittest.TestCase):
         app._writer_revision = Mock(return_value=writer)
         for perfil, puede in (('Administracion', True), ('Aprobacion', False)):
             app.perfil_usuario = perfil
+            writer.resolver_correccion.return_value = 'APROBADA'
             writer.listar_correcciones_pendientes.return_value = [
                 {'id': 7, 'propuesto_por': 'ana'}, {'id': 8, 'propuesto_por': 'otra persona'},
             ]
             propia, ajena = app._listar_correcciones_pendientes('LOTE-1')
             self.assertEqual(propia['puede_aprobar'], puede)
             self.assertTrue(ajena['puede_aprobar'])
-            self.assertFalse(propia['puede_rechazar'])
+            self.assertTrue(propia['puede_rechazar'])
             app._resolver_correccion('LOTE-1', 7, True)
             writer.resolver_correccion.assert_called_with(7, 'LOTE-1', 'ana', True, perfil_actual=perfil)
+            self.assertIn(
+                'aprobada por ana',
+                app.historial_lotes.actualizar.call_args.kwargs['evento'],
+            )
+            writer.resolver_correccion.return_value = 'RECHAZADA'
+            app._resolver_correccion('LOTE-1', 7, False)
+            self.assertIn(
+                'rechazada por ana',
+                app.historial_lotes.actualizar.call_args.kwargs['evento'],
+            )
 
     def test_avisos_conservan_la_orientacion_sin_volcar_errores_tecnicos(self):
         aviso = AvisoUsuario('La ficha cambió. Actualiza la revisión.')
@@ -184,7 +201,7 @@ class ResultadoMigracionTests(unittest.TestCase):
             boton(app.panel_lotes._historial_paginas['revision'], 'Revisar propuestas').invoke()
             pagina = app.panel_lotes._historial_paginas['propuestas']
             self.assertEqual('disabled' not in boton(pagina, 'Aprobar y aplicar').state(), habilitado)
-            self.assertIn('disabled', boton(pagina, 'Rechazar').state())
+            self.assertNotIn('disabled', boton(pagina, 'Rechazar').state())
             boton(pagina, 'Volver a revisión').invoke()
 
 
