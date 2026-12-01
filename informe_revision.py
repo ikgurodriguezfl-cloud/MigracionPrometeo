@@ -4,7 +4,7 @@ import html
 import os
 from collections import Counter
 from datetime import datetime
-from io import BytesIO
+from itertools import count
 from pathlib import Path
 
 from lotes import ESTADOS, ETAPAS
@@ -211,78 +211,146 @@ Generado el {_esc(generado_en or datetime.now().astimezone().isoformat(timespec=
     return ''.join(partes) + '</details></main><footer>NexoMARC · Historial de migración y revisión</footer></body></html>'
 
 
-def generar_pdf(ruta, lote, demostracion, filas, traza, revision):
-    from pypdf import PdfWriter
+def carpeta_descargas():
+    if os.name == 'nt':
+        import winreg
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r'Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders') as clave:
+                ruta, _ = winreg.QueryValueEx(clave, '{374DE290-123F-4565-9164-39C4925E467B}')
+                return Path(os.path.expandvars(ruta))
+        except FileNotFoundError:
+            pass
+    return Path.home() / 'Downloads'
+
+
+def descargar_pdf(lote, pdf):
+    carpeta = carpeta_descargas()
+    carpeta.mkdir(parents=True, exist_ok=True)
+    nombre = f'Constancia_Migracion_Coleccion_{lote.numero_coleccion or "Sin_registrar"}_{lote.id}'
+    for indice in count():
+        sufijo = f' ({indice})' if indice else ''
+        ruta = carpeta / f'{nombre}{sufijo}.pdf'
+        try:
+            archivo = ruta.open('xb')
+        except FileExistsError:
+            continue
+        try:
+            with archivo:
+                archivo.write(pdf)
+        except OSError:
+            ruta.unlink(missing_ok=True)
+            raise
+        return ruta
+
+
+def fecha_institucional(valor):
+    if not valor:
+        return 'Sin registrar'
+    fecha = datetime.fromisoformat(valor)
+    hora = fecha.hour % 12 or 12
+    periodo = 'a. m.' if fecha.hour < 12 else 'p. m.'
+    return f'{fecha:%d/%m/%Y}, {hora}:{fecha:%M} {periodo}'
+
+
+def generar_pdf(destino, lote, revision):
+    """Emite la constancia desde la evidencia de la revisión confirmada."""
     from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.enums import TA_CENTER
+    from reportlab.lib.pagesizes import letter
     from reportlab.lib.styles import ParagraphStyle
     from reportlab.lib.units import mm
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.platypus import Image, Paragraph, SimpleDocTemplate, Table, TableStyle
-    from reportlab import rl_config
+    from reportlab.platypus import Image, KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table
+    from avisos import AvisoUsuario, comprobar_propuestas_resueltas
 
-    fuentes = Path(os.environ.get('WINDIR', '')) / 'Fonts'
-    for nombre, archivo, respaldo in [('Nexo', 'arial.ttf', 'Vera.ttf'), ('NexoBold', 'arialbd.ttf', 'VeraBd.ttf')]:
-        if nombre not in pdfmetrics.getRegisteredFontNames():
-            fuente = fuentes / archivo
-            if not fuente.is_file():
-                fuente = next(Path(d) / respaldo for d in rl_config.TTFSearchPath if (Path(d) / respaldo).is_file())
-            pdfmetrics.registerFont(TTFont(nombre, str(fuente)))
-    tinta, guinda = '#252334', '#711232'
-    paginas = BytesIO()
-    generado_en = datetime.now().astimezone().isoformat(timespec='seconds')
-    doc = SimpleDocTemplate(paginas, pagesize=A4, leftMargin=18*mm, rightMargin=18*mm,
-                            topMargin=17*mm, bottomMargin=19*mm, title=titulo_informe(lote), author='NexoMARC')
-    ancho = doc.width - 12  # Padding interno del marco de Platypus.
-    normal = ParagraphStyle('Cuerpo', fontName='Nexo', fontSize=9, leading=13, textColor=tinta, splitLongWords=1)
-    negrita = ParagraphStyle('Etiqueta', parent=normal, fontName='NexoBold')
-    seccion = ParagraphStyle('Sección', parent=negrita, textColor=guinda, fontSize=14, leading=17,
-                             spaceBefore=10, spaceAfter=4, keepWithNext=True)
-    cabecera = ParagraphStyle('Título', parent=seccion, fontSize=22, leading=26, spaceAfter=8)
+    if not lote.revision_confirmada_en or not lote.revision_confirmada_por or revision is None:
+        raise AvisoUsuario('Confirma la revisión antes de generar la constancia.')
+    decisiones = Counter(c['estado'] for c in revision['correcciones'])
+    comprobar_propuestas_resueltas(decisiones['PENDIENTE'])
+    estados = Counter(f['estado'] for f in revision['fichas'].values())
+    emitida = fecha_institucional(datetime.now().astimezone().isoformat())
+    titulo = 'CONSTANCIA DE MIGRACIÓN DE REGISTROS BIBLIOGRÁFICOS'
+    doc = SimpleDocTemplate(destino, pagesize=letter, leftMargin=19*mm, rightMargin=19*mm,
+                            topMargin=16*mm, bottomMargin=19*mm, title=titulo, author='NexoMARC')
+    ancho = doc.width - 12
+    guinda = colors.HexColor('#701b38')
+    borde = colors.HexColor('#cfc7c9')
+    cuerpo = ParagraphStyle('Cuerpo', fontName='Times-Roman', fontSize=10.5, leading=13)
+    centro = ParagraphStyle('Institución', parent=cuerpo, alignment=TA_CENTER, leading=12)
+    titulo_estilo = ParagraphStyle('Título', parent=centro, fontName='Times-Bold', fontSize=13.5,
+                                   leading=16, spaceBefore=6, spaceAfter=3)
+    seccion = ParagraphStyle('Sección', parent=cuerpo, fontName='Times-Bold', fontSize=11.5,
+                             textColor=guinda, spaceBefore=7, spaceAfter=3, keepWithNext=True)
     recursos = Path(__file__).parent / 'assets'
-    logos = [Image(str(recursos / n), width=43*mm, height=16*mm, kind='proportional') for n, _ in LOGOS]
+    logos = [Image(str(recursos / nombre), width=44*mm, height=15*mm, kind='proportional')
+             for nombre, _ in LOGOS]
     marca = Table([logos], colWidths=[ancho/3]*3, style=[
-        ('ALIGN',(0,0),(-1,0),'CENTER'), ('VALIGN',(0,0),(-1,0),'MIDDLE'),
-        ('LINEBELOW',(0,0),(-1,0),1.4,colors.HexColor(guinda)), ('BOTTOMPADDING',(0,0),(-1,0),8)])
-    historia = [marca, Paragraph(titulo_informe(lote), cabecera),
-                Paragraph(f'{_esc(lote.id)} · Colección {_esc(lote.numero_coleccion or "sin registrar")}', negrita),
-                Paragraph('Generado el ' + _esc(generado_en), normal)]
-    if demostracion:
-        historia.append(Paragraph('Informe de demostración', negrita))
-    for nombre, columnas, datos in secciones_para_imprimir(lote, filas, traza, revision):
-        historia.append(Paragraph(nombre, seccion))
-        if not datos:
-            historia.append(Paragraph('Sin registros.', normal))
-            continue
-        tabla = [[Paragraph(c, negrita) for c in columnas]] if columnas else []
-        tabla.extend([Paragraph(_esc(v), normal) for v in fila] for fila in datos)
-        if not columnas:
-            anchos = [ancho*.38, ancho*.62]
-        elif len(columnas) == 2:
-            anchos = [ancho*.81, ancho*.19]
-        else:
-            anchos = [ancho/len(columnas)] * len(columnas)
-        estilo = [('VALIGN',(0,0),(-1,-1),'TOP'),
-                  ('ROWBACKGROUNDS',(0,0),(-1,-1),(colors.white, colors.HexColor('#f7f6f5'))),
-                  ('TOPPADDING',(0,0),(-1,-1),2), ('BOTTOMPADDING',(0,0),(-1,-1),2)]
-        if columnas:
-            estilo.append(('BACKGROUND',(0,0),(-1,0),colors.HexColor('#eee2e7')))
-        historia.append(Table(tabla, colWidths=anchos, repeatRows=int(bool(columnas)),
-                              splitInRow=1, style=TableStyle(estilo)))
-    historia.append(Paragraph('El anexo HTML adjunto contiene la actividad, las decisiones y el detalle por ficha.',
-                              ParagraphStyle('Anexo', parent=normal, spaceBefore=9)))
+        ('ALIGN', (0,0), (-1,-1), 'CENTER'), ('VALIGN', (0,0), (-1,-1), 'MIDDLE'),
+        ('BOTTOMPADDING', (0,0), (-1,-1), 5), ('LINEBELOW', (0,0), (-1,0), 0.8, guinda)])
+    historia = [marca, Spacer(1, 4), Paragraph('<b>Gobierno del Estado de Nayarit</b>', centro),
+                Paragraph('Biblioteca Pública Central Estatal Solón Argüello', centro),
+                Paragraph(titulo, titulo_estilo), Paragraph(f'NexoMARC &nbsp; · &nbsp; Emisión {emitida}', centro),
+                Spacer(1, 7), Paragraph('Se hace constar la migración de registros bibliográficos de Prometeo '
+                                        'al formato MARC21 y la revisión del lote identificado a continuación.', cuerpo),
+                Paragraph('I. Identificación de la migración', seccion)]
+
+    campos = [
+        ('Número de colección', lote.numero_coleccion, 'Folio del lote', lote.id),
+        ('Archivo de origen', os.path.basename(lote.fuente), 'Estado final', ESTADOS[lote.estado]),
+        ('Responsable de la migración', lote.usuario, 'Responsable de la revisión', lote.revision_confirmada_por),
+        ('Ejecución de la migración', fecha_institucional(lote.iniciado_en),
+         'Confirmación de la revisión', fecha_institucional(lote.revision_confirmada_en)),
+    ]
+    dato = ParagraphStyle('Dato', parent=cuerpo, fontSize=10, leading=11.5)
+    pares = [[Paragraph(f'<b>{etiqueta}</b><br/>{_esc(valor or "Sin registrar")}', dato)
+              for etiqueta, valor in ((a,b),(c,d))] for a,b,c,d in campos]
+    historia.append(Table(pares, colWidths=[ancho*.50]*2, style=[
+        ('VALIGN',(0,0),(-1,-1),'TOP'), ('LEFTPADDING',(0,0),(-1,-1),0),
+        ('TOPPADDING',(0,0),(-1,-1),1), ('BOTTOMPADDING',(0,0),(-1,-1),2)]))
+    historia.append(Paragraph('II. Resultados de la migración', seccion))
+    nuevas = actualizadas = 'Sin desglose'
+    if lote.resultados is not None:
+        actualizadas = sum(f['estado'] == 'Convertida' and any(m.startswith('Ficha actualizada.')
+                           for m in f['motivos']) for f in lote.resultados)
+        nuevas = lote.correctos - actualizadas
+    conceptos = [
+        ('Registros disponibles en el archivo de origen', lote.total_recibidos),
+        ('Registros seleccionados para la migración', lote.total_objetivo),
+        ('Registros procesados', lote.procesados), ('Registros convertidos por primera vez', nuevas),
+        ('Registros existentes actualizados', actualizadas), ('Registros existentes omitidos', lote.omitidos),
+        ('Registros rechazados', lote.errores), ('Registros pendientes', lote.pendientes),
+        ('Ejemplares registrados', lote.ejemplares)]
+    resultados = [['Concepto', 'Cantidad']] + [[nombre, f'{n:,}' if isinstance(n, int) else n]
+                                               for nombre,n in conceptos]
+    historia.append(Table(resultados, colWidths=[ancho*.77, ancho*.23], repeatRows=1, style=[
+        ('FONT',(0,0),(-1,-1),'Times-Roman',10,11), ('FONTNAME',(0,0),(-1,0),'Times-Bold'),
+        ('BACKGROUND',(0,0),(-1,0),colors.HexColor('#f2eded')), ('ALIGN',(1,0),(1,-1),'RIGHT'),
+        ('LINEBELOW',(0,0),(-1,0),0.7,guinda), ('LINEBELOW',(0,1),(-1,-1),0.25,borde),
+        ('TOPPADDING',(0,0),(-1,-1),1.2), ('BOTTOMPADDING',(0,0),(-1,-1),1.2)]))
+    if lote.resultados is None:
+        historia.append(Paragraph(f'El historial registra {lote.correctos:,} conversiones y actualizaciones en conjunto.', cuerpo))
+    resumen = (f'Fichas revisadas según MARC21: {sum(estados.values()):,}. '
+               f'Válidas: {estados["Válida"]:,}. Con advertencias bibliográficas: {estados["Con advertencias"]:,}. '
+               f'Con errores de validación que requieren atención: {estados["Con errores"]:,}. '
+               f'Propuestas aprobadas y aplicadas: {decisiones["APROBADA"]:,}. Rechazadas: {decisiones["RECHAZADA"]:,}.')
+    if lote.errores:
+        resumen += f' Durante la migración se rechazaron {lote.errores:,} registros.'
+    historia.extend([Paragraph('III. Resultado de la revisión bibliográfica', seccion), Paragraph(resumen, cuerpo),
+                     Paragraph('IV. Constancia del proceso', seccion),
+                     Paragraph('Se expide la presente constancia como respaldo de la operación realizada mediante '
+                               'NexoMARC, para fines de control, seguimiento y archivo administrativo de la biblioteca.', cuerpo)])
+    firmas = Table([['Responsable de la migración', '', 'Responsable de la biblioteca']],
+                   colWidths=[ancho*.46, ancho*.08, ancho*.46], style=[
+                       ('FONT',(0,0),(-1,-1),'Times-Roman',10), ('ALIGN',(0,0),(-1,-1),'CENTER'),
+                       ('LINEABOVE',(0,0),(0,0),0.65, colors.black), ('LINEABOVE',(2,0),(2,0),0.65, colors.black)])
+    historia.append(KeepTogether([Paragraph('V. Firmas', seccion), Spacer(1, 14*mm), firmas]))
 
     def pie(canvas, documento):
         canvas.saveState()
-        canvas.setStrokeColor(colors.HexColor('#baabb1'))
-        canvas.line(doc.leftMargin, 15*mm, A4[0]-doc.rightMargin, 15*mm)
-        canvas.setFont('Nexo', 8)
-        canvas.drawString(doc.leftMargin, 10*mm, f'NexoMARC  ·  {lote.id}')
-        canvas.drawRightString(A4[0]-doc.rightMargin, 10*mm, f'Página {documento.page}')
+        canvas.setStrokeColor(borde)
+        canvas.line(doc.leftMargin, 15*mm, letter[0]-doc.rightMargin, 15*mm)
+        canvas.setFont('Times-Roman', 8)
+        canvas.drawString(doc.leftMargin, 11*mm, f'NexoMARC   ·   {lote.id}')
+        canvas.drawRightString(letter[0]-doc.rightMargin, 11*mm, f'Emisión {emitida}   ·   Página {documento.page}')
         canvas.restoreState()
     doc.build(historia, onFirstPage=pie, onLaterPages=pie)
-    with PdfWriter(clone_from=paginas) as pdf:
-        anexo = generar_html(lote, demostracion, filas, traza, revision, generado_en=generado_en)
-        pdf.add_attachment('detalle-del-lote.html', anexo.encode('utf-8'))
-        pdf.write(ruta)

@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import threading
+from io import BytesIO
 from tempfile import NamedTemporaryFile
 from queue import Empty, Queue
 from collections import deque
@@ -13,7 +14,8 @@ from time import monotonic
 from typing import Optional, Dict, Any, List
 
 from auth import AuthenticationService
-from avisos import AvisoUsuario, mensaje_error
+from avisos import AvisoUsuario, comprobar_propuestas_resueltas, mensaje_error
+from informe_revision import descargar_pdf, generar_pdf
 from access_reader import AccessReader
 from marc_converter import MarcConverter
 from validacion_marc import ERROR as ERROR_MARC, Incidencia, estado_ficha, cargar_framework, inspeccionar_copias, validar_ficha
@@ -257,7 +259,8 @@ class MigracionApp:
             resolver_propuesta=self._resolver_correccion,
             listar_observaciones=self._listar_observaciones_revision,
             registrar_observacion=self._registrar_observacion_revision,
-            confirmar_revision=self._confirmar_revision_lote, obtener_informe=self._obtener_informe_visible,
+            confirmar_revision=self._confirmar_revision_lote, descargar_informe=self._descargar_constancia,
+            contar_pendientes=self._contar_propuestas_lote,
             conexiones=self._preparar_nueva_migracion,
             detener=self._solicitar_detencion,
             reprocesar=self._reprocesar_desde_panel,
@@ -1068,9 +1071,12 @@ class MigracionApp:
         self._comprobar_coleccion_lote(lote)
         return lote
 
-    def _obtener_informe_visible(self, identificador):
-        self._obtener_lote_visible(identificador, resumen=True)
-        return self.historial_lotes.obtener_informe(identificador)
+    def _descargar_constancia(self, identificador):
+        if not self._sesion_valida():
+            raise AvisoUsuario('Inicia sesión para descargar la constancia.')
+        requerir_permiso(self.perfil_usuario, 'exportar_historial')
+        lote = self._obtener_lote_visible(identificador, resumen=True)
+        return descargar_pdf(lote, self.historial_lotes.leer_constancia(lote))
 
     def _coleccion_validada(self):
         if self.auth_service is None:
@@ -1227,6 +1233,8 @@ class MigracionApp:
                                  destino_coincide=bool(lote and lote.destino == destino), demostracion=demostracion,
                                  lote_activo_id=self._lote_actual_id, detencion_solicitada=self._detencion_solicitada.is_set())
         puede_revisar = tiene_permiso(self.perfil_usuario, 'revision_muestra')
+        politica['resumen'] = bool(politica['resumen'] and tiene_permiso(self.perfil_usuario, 'exportar_historial')
+                                   and self.historial_lotes.constancia_disponible(lote))
         politica['revision'] = politica['revision'] and puede_revisar
         politica['confirmar_revision'] = bool(
             politica['confirmar_revision'] and politica['revision']
@@ -2563,14 +2571,14 @@ class MigracionApp:
         writer.framework = self._framework_actual()
         return writer
 
-    def _validar_lote_revision(self, lote_id, permiso):
+    def _validar_lote_revision(self, lote_id, permiso, *, resumen=False):
         if not self._sesion_valida():
             raise PermissionError('La sesión ya no es válida. Inicia sesión nuevamente.')
         try:
             requerir_permiso(self.perfil_usuario, permiso)
         except AccesoDenegado as exc:
             raise PermissionError(str(exc)) from exc
-        lote = self._obtener_lote_visible(lote_id)
+        lote = self._obtener_lote_visible(lote_id, resumen=resumen)
         if lote is None:
             raise ValueError('No se encontró el lote solicitado.')
         if not lote.destino or lote.destino != self._destino_actual():
@@ -2591,7 +2599,7 @@ class MigracionApp:
         fichas = {}
         try:
             writer.connect()
-            writer.conn.begin()
+            comprobar_propuestas_resueltas(writer.iniciar_confirmacion(lote_id))
             for inicio in range(0, lote.correctos, 100):
                 ids = lote.fichas_correctas[inicio:inicio + 100]
                 registros = writer.obtener_registros_revision(ids)
@@ -2608,7 +2616,17 @@ class MigracionApp:
                 for campo in ('fecha', 'fecha_creacion', 'fecha_decision'):
                     if fila.get(campo):
                         fila[campo] = str(fila[campo])
-            return self.historial_lotes.confirmar_revision(lote.id, usuario, revision)
+            archivo, evidencia = self.historial_lotes.obtener_informe(lote.id) if lote.revision_confirmada_en else (None, None)
+            if evidencia != revision:
+                archivo, evidencia = self.historial_lotes.confirmar_revision(lote.id, usuario, revision)
+            if not self.historial_lotes.constancia_disponible(archivo):
+                try:
+                    pdf = BytesIO()
+                    generar_pdf(pdf, archivo, evidencia)
+                    self.historial_lotes.archivar_constancia(archivo, pdf.getvalue())
+                except Exception as exc:
+                    raise AvisoUsuario('La revisión quedó confirmada, pero la constancia no está disponible. '
+                                       'Pulsa “Confirmar revisión” para reintentar su generación.') from exc
         finally:
             writer.close()
 
@@ -2636,7 +2654,7 @@ class MigracionApp:
                 )
             propuesta_id = writer.proponer_correccion(
                 lote_id, id_ficha, marcxml, iso2709, huella_original,
-                self._usuario_actual(),
+                self._usuario_actual(), antes_de_confirmar=lambda: self.historial_lotes.invalidar_constancia(lote.id),
             )
             self.historial_lotes.actualizar(
                 lote.id,
@@ -2648,6 +2666,15 @@ class MigracionApp:
             raise RuntimeError(
                 self._error_mysql_sin_secreto(exc, password),
             ) from exc
+        finally:
+            writer.close()
+
+    def _contar_propuestas_lote(self, lote_id):
+        lote = self._validar_lote_revision(lote_id, 'revision_muestra', resumen=True)
+        writer = self._writer_revision(lote)
+        try:
+            writer.connect()
+            return writer.contar_propuestas_pendientes(lote_id)
         finally:
             writer.close()
 
@@ -2684,9 +2711,7 @@ class MigracionApp:
             writer.connect()
             usuario = self._usuario_actual()
             def invalidar_confirmacion():
-                if lote.revision_confirmada_en:
-                    self.historial_lotes.actualizar(lote.id, revision_confirmada_en=None, revision_confirmada_por=None,
-                                                    evento='Se requiere una nueva revisión por corrección de la ficha.')
+                self.historial_lotes.invalidar_constancia(lote.id)
 
             estado = writer.resolver_correccion(
                 propuesta_id, lote_id, usuario, aprobar,

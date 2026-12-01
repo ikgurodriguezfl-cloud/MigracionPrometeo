@@ -540,7 +540,7 @@ class MySQLWriter:
         return record
 
     def proponer_correccion(self, lote_id, id_ficha, marcxml, iso2709,
-                            huella_original, usuario):
+                            huella_original, usuario, *, antes_de_confirmar=None):
         self._validar_registro_propuesto(marcxml, iso2709, self.framework)
         self.conn.begin()
         try:
@@ -585,11 +585,29 @@ class MySQLWriter:
                     'VALUES (%s,%s,%s)',
                     ('INFO', f'Corrección MARC #{propuesta_id} propuesta por {usuario}; pendiente de aprobación.', id_ficha),
                 )
+            if antes_de_confirmar:
+                antes_de_confirmar()
             self.conn.commit()
             return propuesta_id
         except Exception:
             self.conn.rollback()
             raise
+
+    def contar_propuestas_pendientes(self, lote_id):
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT COUNT(*) AS pendientes FROM correcciones_marc "
+                        "WHERE lote_id=%s AND estado='PENDIENTE'", (lote_id,))
+            return cur.fetchone()['pendientes']
+
+    def iniciar_confirmacion(self, lote_id):
+        """Mantiene bloqueado el intervalo del lote hasta archivar la revisión."""
+        self.conn.rollback()
+        with self.conn.cursor() as cur:
+            cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+            self.conn.begin()
+            cur.execute("SELECT id FROM correcciones_marc WHERE lote_id=%s "
+                        "AND estado='PENDIENTE' FOR UPDATE", (lote_id,))
+            return len(cur.fetchall())
 
     def listar_correcciones_pendientes(self, lote_id):
         with self.conn.cursor() as cur:
@@ -677,7 +695,7 @@ class MySQLWriter:
                     ),
                 )
 
-            if aprobar and antes_de_aplicar:
+            if antes_de_aplicar:
                 antes_de_aplicar()
             self.conn.commit()
             return estado_final

@@ -19,7 +19,7 @@ from xml.etree import ElementTree
 from pymarc import Field, JSONReader, MARCReader, Record, Subfield, parse_xml_to_array
 from marc_converter import MarcConverter
 from mysql_writer import MySQLWriter
-from avisos import AvisoUsuario, mensaje_error
+from avisos import AvisoUsuario, comprobar_propuestas_resueltas, mensaje_error
 from validacion_marc import (ERROR as ERROR_MARC, estado_ficha, es_repetible, fuente_catalogacion_008, inspeccionar_copias,
                              validar_ficha)
 
@@ -96,7 +96,9 @@ def escribir_reporte_lote(ruta, lote, demostracion=False, revision=None):
         if ruta.suffix.lower() == '.pdf':
             with NamedTemporaryFile(dir=ruta.parent, delete=False) as archivo:
                 temporal = archivo.name
-            generar_pdf(temporal, lote, demostracion, filas, traza_completa, revision)
+            if demostracion:
+                raise AvisoUsuario('La constancia requiere una revisión confirmada de un lote real.')
+            generar_pdf(temporal, lote, revision)
             os.replace(temporal, ruta)
             return
         es_csv = ruta.suffix.lower() == '.csv'
@@ -550,7 +552,7 @@ class PanelLotes(ttk.Frame):
                  listar_observaciones, registrar_observacion,
                  conexiones, detener, reprocesar, obtener, publicar, framework=None,
                  posicion_convertida=None, bloqueos_anteriores=None,
-                 confirmar_revision=None, obtener_informe=None):
+                 confirmar_revision=None, descargar_informe=None, contar_pendientes=None):
         super().__init__(parent, padding=24, style='Panel.TFrame')
         self.framework = framework or dict
         self.listar = listar
@@ -572,7 +574,8 @@ class PanelLotes(ttk.Frame):
         self.conexiones = conexiones
         self.detener = detener
         self.reprocesar = reprocesar
-        self.obtener_informe = obtener_informe
+        self.descargar_informe = descargar_informe
+        self.contar_pendientes = contar_pendientes
         self.confirmar_revision = confirmar_revision
         self.seleccionado = None
         self.lotes = []
@@ -1679,15 +1682,6 @@ class PanelLotes(ttk.Frame):
             )
             return
 
-        raiz = self.winfo_toplevel()
-        estado_ventana_previo = raiz.state()
-        geometria_previa = raiz.geometry()
-        maximizada_por_revision = (
-            raiz.winfo_viewable() and estado_ventana_previo != 'zoomed'
-        )
-        if maximizada_por_revision:
-            raiz.state('zoomed')
-
         ventana = ttk.Frame(self._historial_contenedor, style='Panel.TFrame')
         ventana.grid(row=0, column=0, sticky='nsew')
         self._historial_paginas['revision'] = ventana
@@ -1727,9 +1721,23 @@ class PanelLotes(ttk.Frame):
             else:
                 self.aviso.grid_remove()
             self._navegacion_panel.grid()
-            if maximizada_por_revision:
-                raiz.state('normal')
-                raiz.geometry(geometria_previa)
+
+        ruta_texto = f'Inicio  ›  Historial  ›  {lote.id}  ›  Revisión'
+        texto_pendientes = tk.StringVar(ventana)
+        texto_ruta = tk.StringVar(ventana, value=ruta_texto)
+
+        def actualizar_pendientes(*, exigir=False):
+            try:
+                cantidad = self.contar_pendientes(lote.id)
+                texto_pendientes.set(f'Propuestas pendientes: {cantidad:,}')
+            except Exception:
+                texto_pendientes.set('No se pudo consultar el número de propuestas pendientes.')
+                if exigir:
+                    raise
+            finally:
+                texto_ruta.set(f'{ruta_texto}   ·   {texto_pendientes.get()}')
+            if exigir:
+                comprobar_propuestas_resueltas(cantidad)
 
         def confirmar_revision():
             if self.confirmar_revision is None:
@@ -1739,16 +1747,24 @@ class PanelLotes(ttk.Frame):
                     parent=ventana,
                 )
                 return
+            try:
+                actualizar_pendientes(exigir=True)
+            except Exception as exc:
+                messagebox.showwarning('Revisión pendiente', mensaje_error(exc,
+                                       'No se pudieron comprobar las propuestas del lote. Revisa la conexión y vuelve a intentarlo.'),
+                                       parent=ventana)
+                return
             if not messagebox.askyesno(
                 'Confirmar revisión',
                 f'¿Confirmas que terminaste de revisar el lote {lote.id}? '
-                'Al confirmar podrás guardar el informe en PDF y descargar las fichas.',
+                'Se generará la constancia en PDF.',
                 parent=ventana,
             ):
                 return
             try:
-                informe = self.confirmar_revision(lote.id)
+                self.confirmar_revision(lote.id)
             except Exception as exc:
+                actualizar_pendientes()
                 messagebox.showerror(
                     'No se pudo confirmar la revisión',
                     mensaje_error(exc, 'No se guardó la confirmación. Comprueba tu acceso y vuelve a intentarlo.'),
@@ -1757,7 +1773,6 @@ class PanelLotes(ttk.Frame):
                 return
             cerrar_revision()
             self.actualizar(seleccionar=lote.id)
-            self._guardar_informe(lote, False, informe=informe, pdf=True)
 
         ttk.Button(
             ruta_revision, text='← Volver al lote',
@@ -1765,7 +1780,7 @@ class PanelLotes(ttk.Frame):
         ).grid(row=0, column=0, sticky='w', padx=(0, ESPACIO_M))
         ttk.Label(
             ruta_revision,
-            text=f'Inicio  ›  Historial  ›  {lote.id}  ›  Revisión',
+            textvariable=texto_ruta,
             style='Estado.TLabel',
         ).grid(row=0, column=1, sticky='w')
         puede_confirmar_revision = bool(
@@ -1775,6 +1790,7 @@ class PanelLotes(ttk.Frame):
             and not lote.pendientes and lote.correctos
         )
         if puede_confirmar_revision:
+            actualizar_pendientes()
             ttk.Button(
                 ruta_revision, text='Confirmar revisión',
                 command=confirmar_revision, style='Secondary.TButton',
@@ -2513,6 +2529,7 @@ class PanelLotes(ttk.Frame):
                 actualizar_estado_envio()
 
             def enviar_propuesta():
+                nonlocal cambios_aplicados
                 seleccion = tabla_edicion.selection()
                 if seleccion:
                     activo = campos_editables[int(seleccion[0])]
@@ -2545,6 +2562,8 @@ class PanelLotes(ttk.Frame):
                     )
                     return
                 cerrar_pagina_auxiliar('editor', pagina_editor)
+                cambios_aplicados = True
+                actualizar_pendientes()
                 messagebox.showinfo(
                     'Corrección pendiente',
                     'La corrección se envió y quedó pendiente de revisión. '
@@ -2627,11 +2646,9 @@ class PanelLotes(ttk.Frame):
                 'propuestas', f'Correcciones pendientes · {lote.id}', 'check',
             )
             revision.columnconfigure(0, weight=1)
-            ttk.Label(
-                revision,
-                text='Compara la versión actual con la propuesta antes de resolverla.',
-                style='Panel.TLabel',
-            ).grid(row=0, column=0, sticky='w', padx=14, pady=10)
+            actualizar_pendientes()
+            ttk.Label(revision, textvariable=texto_pendientes, style='Panel.TLabel').grid(
+                row=0, column=0, sticky='w', padx=14, pady=10)
             propuesta_tabla = ttk.Treeview(
                 revision, columns=('ficha', 'usuario', 'fecha'),
                 show='headings', selectmode='browse', height=5, style='Lotes.Treeview',
@@ -2794,10 +2811,12 @@ class PanelLotes(ttk.Frame):
                 desplazamiento = propuesta_tabla.yview()[0]
                 propuestas.remove(propuesta)
                 propuesta_tabla.delete(seleccion[0])
+                cambios_aplicados = True
+                actualizar_pendientes()
                 if aprobar:
                     indice_estados = None
                     generacion_filtro += 1
-                    refrescar_revision = cambios_aplicados = True
+                    refrescar_revision = True
                 pendientes = propuesta_tabla.get_children()
                 if pendientes:
                     siguiente = pendientes[min(posicion, len(pendientes)-1)]
@@ -3090,35 +3109,11 @@ class PanelLotes(ttk.Frame):
         lote = self.lote_actual()
         if not lote or not self.politica(lote, self.demo.get())['resumen']:
             return
-        self._guardar_informe(lote, self.demo.get(), pdf=bool(lote.revision_confirmada_en))
-
-    def _guardar_informe(self, lote, demostracion, *, informe=None, pdf=False):
-        extension = '.pdf' if pdf else '.html'
-        formatos = [('Informe imprimible PDF con anexo', '*.pdf'), ('Informe y detalle por ficha HTML', '*.html')]
-        ruta = filedialog.asksaveasfilename(
-            parent=self, title='Guardar informe de revisión' if pdf else 'Guardar reporte del lote',
-            initialfile=f'{"EJEMPLO_" if demostracion else "Informe_"}{lote.id}{extension}',
-            defaultextension=extension,
-            filetypes=[
-                *(formatos if pdf else reversed(formatos)),
-                ('Detalle por ficha CSV', '*.csv'),
-                ('Resumen JSON', '*.json'),
-            ],
-        )
-        if not ruta:
+        try:
+            ruta = self.descargar_informe(lote.id)
+        except Exception as exc:
+            messagebox.showerror('No se pudo descargar la constancia',
+                                 mensaje_error(exc, 'Comprueba el acceso a la carpeta de descargas e inténtalo de nuevo.'),
+                                 parent=self)
             return
-
-        def guardar():
-            try:
-                if informe:
-                    detalle, revision = informe
-                elif not demostracion and self.obtener_informe:
-                    detalle, revision = self.obtener_informe(lote.id)
-                else:
-                    detalle, revision = (lote if demostracion else self.obtener(lote.id)), None
-                escribir_reporte_lote(ruta, detalle, demostracion, revision)
-                self.publicar(messagebox.showinfo, 'Reporte guardado', 'Se guardó el reporte del lote.')
-            except Exception as exc:
-                self.publicar(messagebox.showerror, 'No se pudo guardar el reporte', mensaje_error(exc, 'No se pudo guardar el reporte. Elige una carpeta donde puedas guardar archivos y comprueba el espacio disponible.'))
-
-        Thread(target=guardar, daemon=True).start()
+        messagebox.showinfo('Constancia descargada', f'Se guardó la constancia en\n{ruta}', parent=self)

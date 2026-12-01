@@ -12,6 +12,7 @@ import tempfile
 from threading import RLock
 from typing import Optional
 from uuid import uuid4
+from avisos import AvisoUsuario, comprobar_propuestas_resueltas
 
 
 ESTADOS = {
@@ -210,7 +211,7 @@ def acciones_lote(lote, ocupado=False, fuente_validada=False, destino_coincide=F
             and lote.estado in ('concluido', 'con_incidencias', 'detenido')
             and bool(lote.pendientes or lote.errores or lote.bloqueos_marc)
         ),
-        'resumen': bool(lote and lote.estado in ('concluido', 'con_incidencias', 'detenido')),
+        'resumen': bool(real and lote.revision_confirmada_en),
         'incidencias': bool(lote and (lote.errores or lote.incidencias)),
         'revision': bool(real and not ocupado and destino_coincide and lote.correctos),
         'confirmar_revision': bool(
@@ -252,6 +253,8 @@ class HistorialLotes:
                                  'coleccion_id TEXT NOT NULL, numero TEXT NOT NULL)')
                 conexion.execute('CREATE TABLE IF NOT EXISTS informes_revision (lote TEXT NOT NULL, fecha TEXT NOT NULL, '
                                  'documento TEXT NOT NULL, PRIMARY KEY(lote, fecha))')
+                conexion.execute('CREATE TABLE IF NOT EXISTS constancias_revision (lote TEXT NOT NULL, '
+                                 'fecha TEXT NOT NULL, pdf BLOB NOT NULL, vigente INTEGER NOT NULL, PRIMARY KEY(lote, fecha))')
                 conexion.execute(
                     'CREATE TABLE IF NOT EXISTS resultados ('
                     'lote TEXT NOT NULL, posicion INTEGER NOT NULL, datos TEXT NOT NULL, '
@@ -405,8 +408,11 @@ class HistorialLotes:
 
     def confirmar_revision(self, identificador, usuario, revision):
         """Guarda la evidencia completa antes de publicar la confirmación en el historial."""
+        comprobar_propuestas_resueltas(sum(c['estado'] == 'PENDIENTE' for c in revision['correcciones']))
         with self._lock:
             lote = self.obtener(identificador)
+            if not lote or lote.estado not in ('concluido', 'con_incidencias') or lote.pendientes or not lote.correctos:
+                raise AvisoUsuario('Solo puedes confirmar la revisión de un lote terminado.')
             fecha = datetime.now().astimezone().isoformat(timespec='microseconds')
             lote.revision_confirmada_en = fecha
             lote.revision_confirmada_por = usuario
@@ -422,6 +428,37 @@ class HistorialLotes:
                     db.execute('INSERT INTO informes_revision VALUES (?, ?, ?)', (identificador, fecha, documento))
                 self._persistir(lote)
             return lote, revision
+
+    def invalidar_constancia(self, identificador):
+        # Conserva todas las versiones emitidas, incluso si otro proceso abrió este lote.
+        with self._lock:
+            with closing(self._conexion_detalle()) as db, db:
+                db.execute('UPDATE constancias_revision SET vigente=0 WHERE lote=? AND vigente=1', (identificador,))
+            self.actualizar(identificador, revision_confirmada_en=None, revision_confirmada_por=None,
+                            evento='La revisión deberá confirmarse nuevamente por un cambio en las propuestas.')
+
+    def constancia_disponible(self, lote):
+        if not lote or not lote.revision_confirmada_en or not self.ruta_detalle.exists():
+            return False
+        with closing(self._conexion_detalle()) as db:
+            return bool(db.execute('SELECT 1 FROM constancias_revision WHERE lote=? AND fecha=? AND vigente=1',
+                                   (lote.id, lote.revision_confirmada_en)).fetchone())
+
+    def archivar_constancia(self, lote, pdf):
+        with self._lock, closing(self._conexion_detalle()) as db, db:
+            db.execute('UPDATE constancias_revision SET vigente=0 WHERE lote=? AND fecha<>? AND vigente=1',
+                       (lote.id, lote.revision_confirmada_en))
+            db.execute('INSERT INTO constancias_revision (lote, fecha, pdf, vigente) VALUES (?,?,?,1) '
+                       'ON CONFLICT(lote,fecha) DO NOTHING', (lote.id, lote.revision_confirmada_en, pdf))
+
+    def leer_constancia(self, lote):
+        if lote and lote.revision_confirmada_en and self.ruta_detalle.exists():
+            with closing(self._conexion_detalle()) as db:
+                fila = db.execute('SELECT pdf FROM constancias_revision WHERE lote=? AND fecha=? AND vigente=1',
+                                  (lote.id, lote.revision_confirmada_en)).fetchone()
+                if fila:
+                    return fila[0]
+        raise AvisoUsuario('La constancia de este lote aún no está disponible. Confirma la revisión para generarla.')
 
     def obtener_informe(self, identificador):
         lote = self.obtener(identificador)

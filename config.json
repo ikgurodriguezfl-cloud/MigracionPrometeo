@@ -25,5 +25,11 @@
   "item_type_bib": "LIBR0",
   "item_type_item": "LIBR0",
   "homebranch": "ITT",
-  "holdingbranch": "ITT"
+  "holdingbranch": "ITT",
+  "colecciones_conexion": {
+    "admin": {
+      "id": "66efc70d4d644f64a779627bda0044a5",
+      "numero": "165"
+    }
+  }
 }
