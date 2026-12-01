@@ -217,6 +217,10 @@ class VistaResultadosKoha(ttk.Frame):
         cfg = self.get_mysql_config()
         if not cfg.get('host') or not cfg.get('database'):
             raise ValueError('Completa y comprueba primero los datos de conexión.')
+        lote_id = self.var_lote.get().strip()
+        lote = self.get_lote_obj(lote_id) if self.get_lote_obj and lote_id else None
+        if lote:
+            cfg = {**cfg, 'coleccion_id': lote.coleccion_id}
         writer = MySQLWriter(cfg)
         writer.connect()
         writer.crear_tablas()
@@ -293,7 +297,7 @@ class VistaResultadosKoha(ttk.Frame):
             with writer.conn.cursor() as cur:
                 cur.execute(
                     "SELECT id_ficha_acceso, id_control FROM registros_marc "
-                    "ORDER BY id_ficha_acceso ASC LIMIT 10"
+                    "WHERE coleccion_id=%s ORDER BY id_ficha_acceso ASC LIMIT 10", (writer.coleccion_id,)
                 )
                 filas = cur.fetchall()
 

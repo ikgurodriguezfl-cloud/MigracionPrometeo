@@ -6,6 +6,7 @@ import json
 import os
 import sqlite3
 import threading
+from tempfile import NamedTemporaryFile
 from queue import Empty, Queue
 from collections import deque
 from time import monotonic
@@ -15,11 +16,11 @@ from auth import AuthenticationService
 from avisos import AvisoUsuario, mensaje_error
 from access_reader import AccessReader
 from marc_converter import MarcConverter
-from validacion_marc import ERROR as ERROR_MARC, Incidencia, cargar_framework, inspeccionar_copias, validar_ficha
+from validacion_marc import ERROR as ERROR_MARC, Incidencia, estado_ficha, cargar_framework, inspeccionar_copias, validar_ficha
 from exportacion_marc import exportar_lote
 from mysql_writer import MySQLWriter
 from lotes import ETAPAS, HistorialLotes, acciones_lote, ahora
-from panel_lotes import PanelLotes
+from panel_lotes import PanelLotes, incidencias_revision
 from koha_results_view import VistaResultadosKoha
 from permissions import (
     requerir_permiso, AccesoDenegado, tiene_permiso, motivo_bloqueo_correccion,
@@ -97,6 +98,8 @@ class MigracionApp:
 
         self.config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json')
         self.config = self.cargar_config()
+        self.numero_coleccion = tk.StringVar()
+        self._cargar_coleccion()
         self.ediciones_dewey = {'Sin confirmar': '', 'Completa': '0', 'Abreviada': '1'}
         self.ruta_framework = self.config.get("framework_koha_csv", "")
         self._exportando = False
@@ -227,14 +230,15 @@ class MigracionApp:
             self.page_container,
             get_mysql_config=lambda: {
                 **self._destino_actual(),
+                'coleccion_id': (self._coleccion_sesion() or {}).get('id'),
                 'user': self.entry_user.get(),
                 'password': self.entry_pass.get(),
                 'charset': 'utf8mb4',
             },
             get_usuario=self._usuario_actual,
             get_lote_activo=lambda: self._lote_actual_id,
-            get_lote_obj=self.historial_lotes.obtener,
-            get_lista_lotes=lambda: self.historial_lotes.listar(resumen=True),
+            get_lote_obj=self._obtener_lote_visible,
+            get_lista_lotes=self._lotes_visibles,
             on_registrar_evento=lambda lid, ev: (
                 self.historial_lotes.actualizar(lid, evento=ev),
                 self._actualizar_panel(),
@@ -242,8 +246,8 @@ class MigracionApp:
         )
 
         self.panel_lotes = PanelLotes(
-            self.page_container, listar=lambda: self.historial_lotes.listar(resumen=True),
-            obtener=self.historial_lotes.obtener, publicar=self._publicar_ui, politica=self._politica_lote,
+            self.page_container, listar=self._lotes_visibles,
+            obtener=self._obtener_lote_visible, publicar=self._publicar_ui, politica=self._politica_lote,
             iniciar=self._iniciar_desde_panel, exportar=self._exportar_marcxml,
             revisar=self._obtener_registros_revision, framework=self._framework_actual,
             posicion_convertida=self.historial_lotes.posicion_convertida,
@@ -253,7 +257,7 @@ class MigracionApp:
             resolver_propuesta=self._resolver_correccion,
             listar_observaciones=self._listar_observaciones_revision,
             registrar_observacion=self._registrar_observacion_revision,
-            confirmar_revision=self._confirmar_revision_lote,
+            confirmar_revision=self._confirmar_revision_lote, obtener_informe=self._obtener_informe_visible,
             conexiones=self._preparar_nueva_migracion,
             detener=self._solicitar_detencion,
             reprocesar=self._reprocesar_desde_panel,
@@ -502,6 +506,10 @@ class MigracionApp:
             return
         if pantalla is self.frame_koha:
             self.frame_koha.sincronizar_lote_activo()
+        if pantalla is self.frame_usuarios:
+            self._actualizar_listas_usuarios()
+        if pantalla is self.frame_conexion and self.perfil_usuario != 'Administracion':
+            self._cargar_coleccion()
         self.pagina_actual = pantalla
         pantalla.tkraise()
         self._actualizar_navegacion_secuencial()
@@ -714,8 +722,15 @@ class MigracionApp:
         )
         self.lbl_conteo_mysql.grid(row=4, column=1, columnspan=3, sticky='w', padx=10)
 
+        ttk.Label(lbl_mysql, text='Número de colección', style='Field.TLabel').grid(
+            row=5, column=0, sticky='w', padx=4, pady=ESPACIO_S)
+        ttk.Entry(lbl_mysql, textvariable=self.numero_coleccion, width=14,
+                  state='normal' if self.perfil_usuario == 'Administracion' else 'readonly').grid(
+            row=5, column=1, sticky='ew', padx=(0, 14))
         acciones = ttk.Frame(f, style='App.TFrame')
         acciones.pack(fill='x', pady=(ESPACIO_M, 0))
+        ttk.Button(acciones, text='Guardar configuración', style='Secondary.TButton',
+                   command=self._guardar_config).pack(side='left')
         self.btn_siguiente_config = ttk.Button(
             acciones, text='Siguiente: preparación  →', style='Primary.TButton',
             command=self._continuar_a_configuracion, state='disabled',
@@ -725,11 +740,16 @@ class MigracionApp:
     def _crear_pestana_migracion(self):
         f = self.frame_migracion
         f.configure(padding=(ESPACIO_L, ESPACIO_M, ESPACIO_L, ESPACIO_XL))
-        self._encabezado_pagina(
+        encabezado = self._encabezado_pagina(
             f, 'Ejecuta la migración',
             'El avance se guarda por lote. Al terminar podrás revisar los resultados y las fichas que necesiten atención.',
             icono='play',
         )
+        self.btn_volver_inicio = ttk.Button(
+            encabezado, text='Volver al inicio', style='Secondary.TButton',
+            command=self._volver_inicio_migracion,
+        )
+        self.btn_volver_inicio.pack(side='right', before=encabezado.winfo_children()[0])
 
         lbl_opts = seccion_tarjeta(f, 'ALCANCE DEL PROCESO')
         lbl_opts.pack(fill='x', pady=(0, ESPACIO_M))
@@ -820,10 +840,6 @@ class MigracionApp:
         self.btn_verificar_lote = ttk.Button(
             btn_frame, text='Verificar lote', style='Primary.TButton',
             command=self._verificar_lote_finalizado,
-        )
-        self.btn_volver_inicio = ttk.Button(
-            btn_frame, text='Volver al inicio', style='Secondary.TButton',
-            command=self._volver_inicio_migracion,
         )
         self.btn_otra_migracion = ttk.Button(
             btn_frame, text='Preparar otra migración', style='Primary.TButton',
@@ -1012,6 +1028,41 @@ class MigracionApp:
     def _framework_actual(self):
         return cargar_framework(getattr(self, 'ruta_framework', ''))
 
+    def _cargar_coleccion(self):
+        coleccion = self._coleccion_sesion()
+        self.numero_coleccion.set(coleccion.get('numero') if coleccion else '')
+
+    def _coleccion_sesion(self):
+        preferencia = self.config.get('colecciones_conexion', {}).get(self.usuario_nombre, {})
+        if self.auth_service:
+            return self.auth_service.coleccion_conexion(self.session_token, preferencia.get('id'))
+
+    def _lotes_visibles(self):
+        lotes = self.historial_lotes.listar(resumen=True)
+        if self.perfil_usuario == 'Administracion' or not any(l.coleccion_id for l in lotes):
+            return lotes
+        clave = (self._coleccion_sesion() or {}).get('id')
+        return [l for l in lotes if not l.coleccion_id or l.coleccion_id == clave]
+
+    def _comprobar_coleccion_lote(self, lote):
+        if lote and lote.coleccion_id and self.perfil_usuario != 'Administracion':
+            if lote.coleccion_id != (self._coleccion_sesion() or {}).get('id'):
+                raise AvisoUsuario('Este lote pertenece a otra colección.')
+
+    def _obtener_lote_visible(self, identificador, *, resumen=False):
+        lote = self.historial_lotes.obtener(identificador, resumen=resumen)
+        self._comprobar_coleccion_lote(lote)
+        return lote
+
+    def _obtener_informe_visible(self, identificador):
+        self._obtener_lote_visible(identificador, resumen=True)
+        return self.historial_lotes.obtener_informe(identificador)
+
+    def _coleccion_validada(self):
+        if self.auth_service is None:
+            raise AvisoUsuario('Inicia sesión para seleccionar la colección de la migración.')
+        return self.auth_service.coleccion_conexion(self.session_token, numero=self.numero_coleccion.get())
+
     def _mostrar_framework(self):
         nombre = os.path.basename(self.ruta_framework) if self.ruta_framework else 'Perfil de migración del proyecto'
         self.nombre_framework.configure(text=nombre)
@@ -1037,13 +1088,16 @@ class MigracionApp:
         if not self._requiere_permiso('editar_configuracion'):
             return
         try:
+            puerto = int(self.entry_port.get() or 3306)
+            if not 1 <= puerto <= 65535:
+                raise AvisoUsuario('Revisa el puerto de conexión.')
             branch_mapping = self._parsear_json_texto(self.txt_mapeo.get('1.0', tk.END), {})
             status_mapping = self._parsear_json_texto(
                 self.txt_status.get('1.0', tk.END), self.marc_converter.mapping_defaults())
             self._validar_mapeo_runtime(branch_mapping, 'sucursales')
             self._validar_mapeo_runtime(status_mapping, 'estados')
         except ValueError as exc:
-            messagebox.showerror('Revisa las equivalencias', mensaje_error(exc, 'Revisa las equivalencias de bibliotecas y estados. Cada valor debe tener una opción de destino.'))
+            messagebox.showerror('Revisa la configuración', mensaje_error(exc, 'Revisa el puerto y las equivalencias de bibliotecas y estados.'))
             return
         # Recopila los valores visibles y los persiste como JSON.
         config = {
@@ -1053,7 +1107,7 @@ class MigracionApp:
             },
             'mysql': {
                 'host': self.entry_host.get(),
-                'port': int(self.entry_port.get() or 3306),
+                'port': puerto,
                 'user': self.entry_user.get(),
                 'password': self.entry_pass.get(),
                 'database': self.entry_db.get(),
@@ -1068,9 +1122,19 @@ class MigracionApp:
             'homebranch': self.entry_homebranch.get(),
             'holdingbranch': self.entry_holdingbranch.get(),
         }
+        temporal = None
         try:
-            with open(self.config_path, 'w', encoding='utf-8') as f:
-                json.dump(config, f, indent=2, ensure_ascii=False)
+            if not self.auth_service:
+                raise AvisoUsuario('Inicia sesión para guardar la configuración.')
+            with self.auth_service.guardar_conexion_coleccion(self.session_token, self.numero_coleccion.get()) as coleccion:
+                config['colecciones_conexion'] = {
+                    **self.cargar_config().get('colecciones_conexion', {}), self.usuario_nombre: coleccion,
+                }
+                with NamedTemporaryFile('w', encoding='utf-8', dir=os.path.dirname(self.config_path), delete=False) as f:
+                    temporal = f.name
+                    json.dump(config, f, indent=2, ensure_ascii=False)
+                os.replace(temporal, self.config_path)
+            self.numero_coleccion.set(coleccion['numero'])
             self.config = config
             self._configuracion_confirmada = True
             messagebox.showinfo('Configuración guardada', 'Los cambios de configuración se guardaron.')
@@ -1078,6 +1142,9 @@ class MigracionApp:
             self._actualizar_panel()
         except Exception as e:
             messagebox.showerror('Error', mensaje_error(e, 'No se pudo guardar la configuración. Comprueba que puedas guardar archivos en esta carpeta e inténtalo de nuevo.'))
+        finally:
+            if temporal and os.path.exists(temporal):
+                os.unlink(temporal)
 
     def _parsear_json_texto(self, texto: str, default: Any) -> Any:
         texto = texto.strip()
@@ -1307,7 +1374,7 @@ class MigracionApp:
         self.lbl_resultado_migracion.configure(text='')
         self.acciones_fin_migracion.grid_remove()
         for boton in (
-            self.btn_verificar_lote, self.btn_volver_inicio,
+            self.btn_verificar_lote,
             self.btn_otra_migracion, self.btn_detener,
         ):
             boton.pack_forget()
@@ -1432,16 +1499,19 @@ class MigracionApp:
             'Crea cuentas y asigna el perfil necesario para cada tarea.',
             icono='users',
         )
-        tarjeta_formulario = tarjeta(f, padding=(ESPACIO_L, ESPACIO_L))
+        pestanas = ttk.Notebook(f, style='Revision.TNotebook')
+        pestanas.pack(fill='both', expand=True)
+        cuentas = ttk.Frame(pestanas, style='App.TFrame')
+        bibliotecas = ttk.Frame(pestanas, style='App.TFrame')
+        pestanas.add(cuentas, text='Nueva cuenta')
+        pestanas.add(bibliotecas, text='Colecciones y asignaciones')
+        tarjeta_formulario = tarjeta(cuentas, padding=(ESPACIO_L, ESPACIO_M))
         tarjeta_formulario.pack(fill='x', anchor='n')
         formulario = ttk.Frame(
             tarjeta_formulario, style='Tarjeta.TFrame',
         )
         formulario.pack(fill='x')
-        formulario.columnconfigure(0, weight=1)
-        ttk.Label(
-            formulario, text='Nueva cuenta', style='CardTitle.TLabel',
-        ).grid(row=0, column=0, sticky='w', pady=(0, ESPACIO_M))
+        formulario.columnconfigure((0, 1), weight=1)
 
         ttk.Label(
             formulario, text='Nombre de usuario', style='Field.TLabel',
@@ -1449,7 +1519,7 @@ class MigracionApp:
             row=1, column=0, sticky='w', pady=(0, ESPACIO_XS),
         )
         entrada_usuario = ttk.Entry(formulario)
-        entrada_usuario.grid(row=2, column=0, sticky='ew', pady=(0, ESPACIO_M))
+        entrada_usuario.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(0, ESPACIO_S))
 
         ttk.Label(
             formulario, text='Contraseña', style='Field.TLabel',
@@ -1457,15 +1527,15 @@ class MigracionApp:
             row=3, column=0, sticky='w', pady=(0, ESPACIO_XS),
         )
         entrada_contrasena = ttk.Entry(formulario, show='*')
-        entrada_contrasena.grid(row=4, column=0, sticky='ew', pady=(0, ESPACIO_M))
+        entrada_contrasena.grid(row=4, column=0, sticky='ew', pady=(0, ESPACIO_S))
 
         ttk.Label(
             formulario, text='Confirmar contraseña', style='Field.TLabel',
         ).grid(
-            row=5, column=0, sticky='w', pady=(0, ESPACIO_XS),
+            row=3, column=1, sticky='w', padx=(ESPACIO_M, 0), pady=(0, ESPACIO_XS),
         )
         entrada_confirmacion = ttk.Entry(formulario, show='*')
-        entrada_confirmacion.grid(row=6, column=0, sticky='ew', pady=(0, ESPACIO_M))
+        entrada_confirmacion.grid(row=4, column=1, sticky='ew', padx=(ESPACIO_M, 0), pady=(0, ESPACIO_S))
 
         mostrar_contrasena = tk.BooleanVar(value=False)
 
@@ -1490,6 +1560,11 @@ class MigracionApp:
         )
         combo_perfil.current(0)
         combo_perfil.grid(row=10, column=0, sticky='ew')
+        ttk.Label(formulario, text='Número de colección', style='Field.TLabel').grid(
+            row=9, column=1, sticky='w', padx=ESPACIO_M)
+        coleccion_nueva = ttk.Combobox(formulario, state='readonly', width=18)
+        coleccion_nueva.grid(row=10, column=1, sticky='ew', padx=ESPACIO_M)
+        colecciones = {}
         descripcion_perfil = ttk.Label(
             formulario, style='CardHint.TLabel', wraplength=450,
         )
@@ -1497,7 +1572,7 @@ class MigracionApp:
         self.lbl_usuario_estado = ttk.Label(
             formulario, text='', style='CardHint.TLabel',
         )
-        self.lbl_usuario_estado.grid(row=12, column=0, sticky='w', pady=(ESPACIO_M, 0))
+        self.lbl_usuario_estado.grid(row=12, column=0, columnspan=2, sticky='w')
         descripciones = {
             'Ejecucion': 'Puede validar los orígenes, ejecutar y reprocesar migraciones, '
                          'consultar incidencias y descargar reportes.',
@@ -1528,7 +1603,9 @@ class MigracionApp:
                     raise AvisoUsuario('Completa todos los campos para crear la cuenta.')
                 if contrasena != confirmacion:
                     raise AvisoUsuario('Las contraseñas no coinciden. Escríbelas de nuevo.')
-                self.auth_service.create_user(usuario, contrasena, perfil)
+                if coleccion_nueva.get() not in colecciones:
+                    raise AvisoUsuario('Selecciona una colección para la cuenta.')
+                self.auth_service.create_user(usuario, contrasena, perfil, coleccion_id=colecciones[coleccion_nueva.get()])
             except sqlite3.IntegrityError:
                 messagebox.showerror('Registro rechazado', 'Ese usuario ya existe.', parent=self.root)
                 entrada_usuario.focus_set()
@@ -1546,6 +1623,7 @@ class MigracionApp:
                 foreground=EXITO,
             )
             self.log(f'[OK] Usuario {usuario} creado con perfil {perfil}.')
+            actualizar_listas()
 
         acciones = ttk.Frame(tarjeta_formulario, style='Tarjeta.TFrame')
         acciones.pack(fill='x', pady=(ESPACIO_L, 0))
@@ -1566,6 +1644,75 @@ class MigracionApp:
         entrada_contrasena.bind('<Return>', lambda _evento: entrada_confirmacion.focus_set())
         entrada_confirmacion.bind('<Return>', lambda _evento: registrar())
         self.entry_nuevo_usuario = entrada_usuario
+
+        catalogo = seccion_tarjeta(bibliotecas, 'COLECCIONES REGISTRADAS')
+        catalogo.pack(fill='x', pady=(ESPACIO_S, ESPACIO_M))
+        seleccion = ttk.Combobox(catalogo, state='readonly', width=20)
+        seleccion.pack(side='left', padx=ESPACIO_S)
+        asignaciones = seccion_tarjeta(bibliotecas, 'COLECCIÓN POR USUARIO')
+        asignaciones.pack(fill='both', expand=True)
+        tabla = ttk.Treeview(asignaciones, columns=('cuenta', 'perfil', 'numero'), show='headings',
+                             selectmode='browse', style='Lotes.Treeview')
+        for col, titulo in zip(tabla['columns'], ('Usuario', 'Perfil', 'Número de colección')):
+            tabla.heading(col, text=titulo)
+        barra = ttk.Frame(asignaciones, style='Tarjeta.TFrame')
+        barra.pack(side='bottom', fill='x', pady=ESPACIO_S)
+        scroll = ttk.Scrollbar(asignaciones, command=tabla.yview)
+        scroll.pack(side='right', fill='y')
+        tabla.configure(yscrollcommand=scroll.set)
+        tabla.pack(fill='both', expand=True)
+        ttk.Label(barra, text='Número de colección', style='Field.TLabel').pack(side='left')
+        asignada = ttk.Combobox(barra, state='readonly', width=20)
+        asignada.pack(side='left', padx=ESPACIO_S)
+
+        def actualizar_listas():
+            filas = self.auth_service.listar_colecciones(self.session_token)
+            colecciones.clear()
+            colecciones.update((fila['numero'], fila['id']) for fila in filas)
+            for combo in (seleccion, asignada, coleccion_nueva):
+                combo.configure(values=list(colecciones))
+                if combo.get() not in colecciones:
+                    combo.set(next(iter(colecciones), ''))
+            tabla.delete(*tabla.get_children())
+            for fila in self.auth_service.usuarios_colecciones(self.session_token):
+                tabla.insert('', 'end', values=(fila['username'], fila['role'], fila['numero'] or 'Sin asignar'))
+
+        def editar_coleccion(nueva):
+            clave = None if nueva else colecciones.get(seleccion.get())
+            if not nueva and not clave:
+                return
+            numero = simpledialog.askstring('Nueva colección' if nueva else 'Editar colección',
+                                            'Número de colección', initialvalue='' if nueva else seleccion.get(),
+                                            parent=self.root)
+            if numero is None:
+                return
+            try:
+                guardada = self.auth_service.guardar_coleccion(self.session_token, numero, clave)
+                actualizar_listas()
+                seleccion.set(next(n for n, clave in colecciones.items() if clave == guardada))
+                self._cargar_coleccion()
+            except (PermissionError, ValueError, sqlite3.Error) as exc:
+                messagebox.showerror('Colecciones', mensaje_error(exc, 'No se pudo guardar la colección.'), parent=self.root)
+
+        def asignar():
+            if not tabla.selection() or asignada.get() not in colecciones:
+                messagebox.showwarning('Asignar colección', 'Selecciona un usuario y una colección.', parent=self.root)
+                return
+            usuario = tabla.item(tabla.selection()[0], 'values')[0]
+            try:
+                self.auth_service.asignar_coleccion(self.session_token, usuario, colecciones[asignada.get()])
+                actualizar_listas()
+                if usuario == self.usuario_nombre:
+                    self._cargar_coleccion()
+            except (PermissionError, ValueError, sqlite3.Error) as exc:
+                messagebox.showerror('Asignar colección', mensaje_error(exc, 'No se pudo guardar la asignación.'), parent=self.root)
+
+        ttk.Button(catalogo, text='Crear colección', command=lambda: editar_coleccion(True),
+                   style='Primary.TButton').pack(side='left', padx=ESPACIO_S)
+        ttk.Button(catalogo, text='Editar número', command=lambda: editar_coleccion(False),
+                   style='Secondary.TButton').pack(side='left')
+        ttk.Button(barra, text='Asignar colección', command=asignar, style='Primary.TButton').pack(side='left')
+        self._actualizar_listas_usuarios = actualizar_listas
 
     def _seleccionar_access(self):
         path = filedialog.askopenfilename(
@@ -1632,13 +1779,18 @@ class MigracionApp:
             return
         if self._validando_access:
             return
+        try:
+            coleccion = self._coleccion_validada()
+        except ValueError as exc:
+            messagebox.showwarning('Número de colección', str(exc))
+            return
         self._validando_access = True
         self.lbl_conteo_access.config(text='Revisando el archivo…')
         reproceso = self._lote_reprocesar_id
         try:
             threading.Thread(
                 target=self._validar_access_en_segundo_plano,
-                args=(path, reproceso), daemon=True,
+                args=(path, reproceso, coleccion), daemon=True,
             ).start()
         except RuntimeError as exc:
             self._terminar_validacion_access(path, None, 0, None, str(exc))
@@ -1664,13 +1816,13 @@ class MigracionApp:
             raise ValueError('El respaldo no coincide con el lote que se desea reprocesar.')
         return origen
 
-    def _validar_access_en_segundo_plano(self, path, reproceso):
+    def _validar_access_en_segundo_plano(self, path, reproceso, coleccion):
         try:
             firma, total = self._leer_origen_validado(path)
             if reproceso:
                 lote = self._origen_reproceso(reproceso, firma, total)
             else:
-                lote = self.historial_lotes.recibir(path, total, incremental=True)
+                lote = self.historial_lotes.recibir(path, total, incremental=True, coleccion=coleccion)
             self._publicar_ui(self._terminar_validacion_access, path, firma, total, lote.id, None)
         except Exception as exc:
             self._publicar_ui(self._terminar_validacion_access, path, None, 0, None, str(exc))
@@ -1702,6 +1854,11 @@ class MigracionApp:
             return
         config = {**destino, 'user': self.entry_user.get(),
                   'password': self.entry_pass.get(), 'charset': 'utf8mb4'}
+        try:
+            config['coleccion_id'] = self._coleccion_validada()['id']
+        except ValueError as exc:
+            messagebox.showwarning('Número de colección', str(exc))
+            return
         self._mysql_validado = self._configuracion_confirmada = False
         self._iniciar_validacion_mysql(config)
 
@@ -1809,9 +1966,15 @@ class MigracionApp:
             messagebox.showerror('Cantidad no válida', 'Escribe una cantidad sin decimales, mayor o igual a 0. Usa 0 para migrar todas las fichas.')
             return
         limite = int(limite_str)
+        try:
+            coleccion = self._coleccion_validada()
+        except ValueError as exc:
+            messagebox.showwarning('Número de colección', str(exc))
+            self._navegar(self.frame_conexion)
+            return
         config_mysql = {
             **destino, 'user': self.entry_user.get(), 'password': self.entry_pass.get(),
-            'charset': 'utf8mb4',
+            'charset': 'utf8mb4', 'coleccion_id': coleccion['id'],
         }
         saltar = self.var_saltar_existentes.get()
 
@@ -1850,7 +2013,7 @@ class MigracionApp:
         )
         if not messagebox.askyesno(
             'Confirma la migración',
-            f'Se procesarán {alcance}. {existentes}\n'
+            f'Colección {coleccion["numero"]}. Se procesarán {alcance}. {existentes}\n'
             'Puedes cancelar para cambiar la cantidad antes de iniciar. ¿Continuar?',
         ):
             return
@@ -1868,7 +2031,7 @@ class MigracionApp:
             hilo = threading.Thread(
                 target=self._preparar_y_ejecutar,
                 args=(path_access, config_mysql, limite, saltar, branch_mapping, status_mapping,
-                      self._lote_reprocesar_id, self._usuario_actual(), destino, huella_mapeo),
+                      self._lote_reprocesar_id, self._usuario_actual(), destino, huella_mapeo, coleccion),
                 daemon=True,
             )
             hilo.start()
@@ -1876,7 +2039,7 @@ class MigracionApp:
             self._fallo_preparacion(str(exc))
 
     def _preparar_y_ejecutar(self, path, config, limite, saltar, sucursales, estados,
-                            reproceso, usuario, destino, huella):
+                            reproceso, usuario, destino, huella, coleccion):
         try:
             firma, total = self._leer_origen_validado(path)
             if self._detencion_solicitada.is_set():
@@ -1888,11 +2051,11 @@ class MigracionApp:
                 origen = self._origen_reproceso(reproceso, firma, total)
                 if origen.destino != destino:
                     raise ValueError('El destino debe coincidir con el usado en el lote original.')
-                lote = self.historial_lotes.recibir_reprocesamiento(reproceso, total, incremental=True)
+                lote = self.historial_lotes.recibir_reprocesamiento(reproceso, total, incremental=True, coleccion=coleccion)
                 limite = lote.total_objetivo
                 saltar = True
             else:
-                lote = self.historial_lotes.recibir(path, total, incremental=True)
+                lote = self.historial_lotes.recibir(path, total, incremental=True, coleccion=coleccion)
             objetivo = min(total, limite) if limite else total
             self.historial_lotes.actualizar(
                 lote.id, estado='en_proceso', etapa='conexion', total_objetivo=objetivo,
@@ -2205,7 +2368,6 @@ class MigracionApp:
         if lote is None:
             self.acciones_fin_migracion.grid_remove()
             self.btn_verificar_lote.pack_forget()
-            self.btn_volver_inicio.pack_forget()
             self.btn_otra_migracion.pack_forget()
             return
         if lote.estado == 'concluido':
@@ -2219,7 +2381,6 @@ class MigracionApp:
         self.btn_ejecutar.pack_forget()
         self.btn_detener.pack_forget()
         self.btn_verificar_lote.pack(side='left', padx=(0, ESPACIO_S))
-        self.btn_volver_inicio.pack(side='left', padx=(0, ESPACIO_S))
         if (not self.historial_lotes.solo_lectura
                 and tiene_permiso(self.perfil_usuario, 'iniciar_nueva_migracion')):
             self.btn_otra_migracion.pack(side='right')
@@ -2234,7 +2395,7 @@ class MigracionApp:
         self._navegar(self.panel_lotes)
 
     def _volver_inicio_migracion(self):
-        if not self._sesion_valida() or self.migracion_en_curso:
+        if not self._sesion_valida():
             return
         self.panel_lotes._mostrar_pagina_historial('lista')
         self.panel_lotes._mostrar_vista('resumen')
@@ -2251,7 +2412,7 @@ class MigracionApp:
             self.log(f'[BLOQUEO SEGURIDAD] {e}')
             return
             
-        lote = self.historial_lotes.obtener(lote_id or self._lote_actual_id, resumen=True)
+        lote = self._obtener_lote_visible(lote_id or self._lote_actual_id, resumen=True)
         if getattr(self, '_exportando', False):
             messagebox.showinfo('Exportación en curso', 'Espera a que termine la exportación actual.')
             return
@@ -2270,7 +2431,7 @@ class MigracionApp:
             return
         try:
             perfil = self._framework_actual()
-            writer = self._writer_revision()
+            writer = self._writer_revision(lote)
         except (OSError, ValueError) as exc:
             messagebox.showerror('Exportación no disponible', mensaje_error(exc, 'No se pudo preparar la exportación. Revisa la conexión y las reglas del catálogo antes de volver a intentarlo.'))
             return
@@ -2334,7 +2495,7 @@ class MigracionApp:
         except AccesoDenegado as exc:
             raise PermissionError(str(exc)) from exc
 
-        lote = self.historial_lotes.obtener(lote_id, resumen=True)
+        lote = self._obtener_lote_visible(lote_id, resumen=True)
         if lote is None:
             raise ValueError('No se encontró el lote seleccionado.')
         if not self._politica_lote(lote)['revision']:
@@ -2346,7 +2507,7 @@ class MigracionApp:
             raise ValueError('El rango de registros solicitado no es válido.')
 
         config = {
-            **lote.destino,
+            **lote.destino, 'coleccion_id': lote.coleccion_id,
             'user': self.entry_user.get(),
             'password': self.entry_pass.get(),
             'charset': 'utf8mb4',
@@ -2377,9 +2538,9 @@ class MigracionApp:
             return 'sesion-local'
         return self.auth_service.get_username(self.session_token)
 
-    def _writer_revision(self):
+    def _writer_revision(self, lote):
         writer = MySQLWriter({
-            **self._destino_actual(),
+            **self._destino_actual(), 'coleccion_id': getattr(lote, 'coleccion_id', None),
             'user': self.entry_user.get(),
             'password': self.entry_pass.get(),
             'charset': 'utf8mb4',
@@ -2395,7 +2556,7 @@ class MigracionApp:
             requerir_permiso(self.perfil_usuario, permiso)
         except AccesoDenegado as exc:
             raise PermissionError(str(exc)) from exc
-        lote = self.historial_lotes.obtener(lote_id)
+        lote = self._obtener_lote_visible(lote_id)
         if lote is None:
             raise ValueError('No se encontró el lote solicitado.')
         if not lote.destino or lote.destino != self._destino_actual():
@@ -2412,12 +2573,30 @@ class MigracionApp:
         usuario = self._usuario_actual()
         if not usuario:
             raise PermissionError('No se pudo identificar a la persona que confirma la revisión.')
-        self.historial_lotes.actualizar(
-            lote.id,
-            revision_confirmada_en=ahora(),
-            revision_confirmada_por=usuario,
-            evento=f'Revisión confirmada por {usuario}.',
-        )
+        writer = self._writer_revision(lote)
+        fichas = {}
+        try:
+            writer.connect()
+            writer.conn.begin()
+            for inicio in range(0, lote.correctos, 100):
+                ids = lote.fichas_correctas[inicio:inicio + 100]
+                registros = writer.obtener_registros_revision(ids)
+                for registro in registros:
+                    issues = incidencias_revision(registro, writer.framework)
+                    fichas[str(registro['id_ficha_acceso'])] = {
+                        'estado': estado_ficha(issues), 'incidencias': [i.texto() for i in issues],
+                    }
+            if len(fichas) != lote.correctos:
+                raise AvisoUsuario('Faltan fichas en el destino. Comprueba el catálogo antes de confirmar.')
+            correcciones, notas = writer.auditoria_revision(lote_id)
+            revision = {'fichas': fichas, 'correcciones': correcciones, 'observaciones': notas}
+            for fila in (*correcciones, *notas):
+                for campo in ('fecha', 'fecha_creacion', 'fecha_decision'):
+                    if fila.get(campo):
+                        fila[campo] = str(fila[campo])
+            return self.historial_lotes.confirmar_revision(lote.id, usuario, revision)
+        finally:
+            writer.close()
 
     @staticmethod
     def _error_mysql_sin_secreto(error, password):
@@ -2430,7 +2609,7 @@ class MigracionApp:
         # La ficha debe pertenecer al lote; su huella detecta vistas desactualizadas.
         if type(id_ficha) is not int or id_ficha not in lote.fichas_correctas:
             raise ValueError('La ficha no pertenece a los registros correctos de este lote.')
-        writer = self._writer_revision()
+        writer = self._writer_revision(lote)
         try:
             writer.connect()
             registro = writer.obtener_registros_revision([id_ficha])
@@ -2459,8 +2638,8 @@ class MigracionApp:
             writer.close()
 
     def _listar_correcciones_pendientes(self, lote_id):
-        self._validar_lote_revision(lote_id, 'aprobar_correccion')
-        writer = self._writer_revision()
+        lote = self._validar_lote_revision(lote_id, 'aprobar_correccion')
+        writer = self._writer_revision(lote)
         try:
             writer.connect()
             propuestas = writer.listar_correcciones_pendientes(lote_id)
@@ -2486,26 +2665,20 @@ class MigracionApp:
         lote = self._validar_lote_revision(lote_id, permiso)
         if type(propuesta_id) is not int or type(aprobar) is not bool:
             raise ValueError('La decisión sobre la propuesta no es válida.')
-        if aprobar and lote.revision_confirmada_en:
-            self.historial_lotes.actualizar(
-                lote.id,
-                revision_confirmada_en=None,
-                revision_confirmada_por=None,
-                evento='La revisión anterior se canceló antes de aplicar una corrección. El lote deberá revisarse de nuevo antes de descargar.',
-            )
-            self._actualizar_panel()
-        writer = self._writer_revision()
+        writer = self._writer_revision(lote)
         try:
             writer.connect()
             usuario = self._usuario_actual()
+            def invalidar_confirmacion():
+                if lote.revision_confirmada_en:
+                    self.historial_lotes.actualizar(lote.id, revision_confirmada_en=None, revision_confirmada_por=None,
+                                                    evento='Se requiere una nueva revisión por corrección de la ficha.')
+
             estado = writer.resolver_correccion(
                 propuesta_id, lote_id, usuario, aprobar,
-                perfil_actual=self.perfil_usuario,
+                perfil_actual=self.perfil_usuario, antes_de_aplicar=invalidar_confirmacion,
             )
-            cambios = {
-                'evento': f'Corrección MARC #{propuesta_id} {estado.lower()} por {usuario}.',
-            }
-            self.historial_lotes.actualizar(lote.id, **cambios)
+            self.historial_lotes.actualizar(lote.id, evento=f'Corrección MARC #{propuesta_id} {estado.lower()} por {usuario}.')
             return estado
         except Exception as exc:
             password = writer.config.get('password')
@@ -2523,7 +2696,7 @@ class MigracionApp:
     def _listar_observaciones_revision(self, lote_id, id_ficha):
         lote = self._validar_lote_revision(lote_id, 'registrar_observacion')
         self._validar_ficha_observacion(lote, id_ficha)
-        writer = self._writer_revision()
+        writer = self._writer_revision(lote)
         try:
             writer.connect()
             writer.crear_tablas()
@@ -2539,7 +2712,7 @@ class MigracionApp:
     def _registrar_observacion_revision(self, lote_id, id_ficha, observacion):
         lote = self._validar_lote_revision(lote_id, 'registrar_observacion')
         self._validar_ficha_observacion(lote, id_ficha)
-        writer = self._writer_revision()
+        writer = self._writer_revision(lote)
         try:
             writer.connect()
             writer.crear_tablas()

@@ -13,6 +13,7 @@ from permissions import requerir_permiso, motivo_bloqueo_correccion
 class MySQLWriter:
     def __init__(self, config: Dict):
         self.config = config
+        self.coleccion_id = config.get('coleccion_id') or ''
         self.framework = {}
         self._conn = None
         self._en_transaccion_ficha = False
@@ -31,7 +32,39 @@ class MySQLWriter:
             read_timeout=30,
             write_timeout=30,
         )
+        try:
+            self._actualizar_esquema_colecciones()
+        except Exception:
+            self.close()
+            raise
         return self._conn
+
+    def _actualizar_esquema_colecciones(self):
+        """Actualiza catálogos previos. Cada ALTER conserva filas, claves primarias y relaciones."""
+        consulta = ("SELECT TABLE_NAME AS tabla FROM information_schema.COLUMNS "
+                    "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('registros_marc','ejemplares_marc',"
+                    "'importaciones_koha','detalle_importacion_koha') "
+                    "GROUP BY TABLE_NAME HAVING SUM(COLUMN_NAME='coleccion_id')=0")
+        cambios = {
+            'importaciones_koha': ', DROP INDEX uk_lote_importacion, ADD UNIQUE KEY uk_lote_importacion (coleccion_id,lote_id)',
+            'detalle_importacion_koha': '',
+            'registros_marc': ', DROP INDEX uk_id_ficha, ADD UNIQUE KEY uk_id_ficha (coleccion_id,id_ficha_acceso)',
+            'ejemplares_marc': ', DROP INDEX uk_num_adqui, ADD UNIQUE KEY uk_num_adqui (coleccion_id,num_adqui)',
+        }
+        with self.conn.cursor() as cur:
+            cur.execute(consulta)
+            if not cur.fetchall():
+                return
+            cur.execute("SELECT GET_LOCK(CONCAT('nexomarc.',MD5(DATABASE())),30) AS adquirido")
+            if cur.fetchone()['adquirido'] != 1:
+                raise AvisoUsuario('Otro proceso está actualizando el catálogo. Vuelve a comprobar la conexión.')
+            try:
+                cur.execute(consulta)
+                for fila in cur.fetchall():
+                    tabla = fila['tabla']
+                    cur.execute(f"ALTER TABLE {tabla} ADD coleccion_id CHAR(32) NOT NULL DEFAULT ''{cambios[tabla]}")
+            finally:
+                cur.execute("SELECT RELEASE_LOCK(CONCAT('nexomarc.',MD5(DATABASE())))")
 
     def close(self):
         if self._conn:
@@ -79,6 +112,7 @@ class MySQLWriter:
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS registros_marc (
                     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                    coleccion_id CHAR(32) NOT NULL DEFAULT '',
                     id_ficha_acceso INT UNSIGNED NOT NULL COMMENT 'PK original en Access FICHAS',
                     id_control VARCHAR(50) COMMENT 'MARC 001',
                     marca_marcxml LONGTEXT NOT NULL COMMENT 'Registro MARC21 en MARCXML',
@@ -86,13 +120,14 @@ class MySQLWriter:
                     fecha_creacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     fecha_actualizacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
                     estado ENUM('NUEVO','VALIDADO','ERROR','DUPLICADO') DEFAULT 'NUEVO',
-                    UNIQUE KEY uk_id_ficha (id_ficha_acceso),
+                    UNIQUE KEY uk_id_ficha (coleccion_id,id_ficha_acceso),
                     INDEX idx_id_control (id_control)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             """)
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS ejemplares_marc (
                     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+                    coleccion_id CHAR(32) NOT NULL DEFAULT '',
                     id_registro_marc INT UNSIGNED NOT NULL,
                     id_ficha_acceso INT UNSIGNED NOT NULL COMMENT 'FK a FICHAS en Access',
                     num_adqui VARCHAR(100) COMMENT 'Numero de adquisicion / codigo de barras',
@@ -105,7 +140,7 @@ class MySQLWriter:
                     fecha_ingreso DATE,
                     signatura VARCHAR(200) COMMENT 'Clasificacion / signatura',
                     FOREIGN KEY (id_registro_marc) REFERENCES registros_marc(id) ON DELETE CASCADE,
-                    UNIQUE KEY uk_num_adqui (num_adqui),
+                    UNIQUE KEY uk_num_adqui (coleccion_id,num_adqui),
                     INDEX idx_id_ficha (id_ficha_acceso)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             """)
@@ -160,6 +195,7 @@ class MySQLWriter:
             # --- 1. AGREGAR DENTRO DE crear_tablas(self) EN mysql_writer.py ---
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS importaciones_koha (
+                    coleccion_id CHAR(32) NOT NULL DEFAULT '',
                     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
                     lote_id VARCHAR(40) NOT NULL,
                     fecha_importacion TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -168,11 +204,12 @@ class MySQLWriter:
                     total_aceptados INT UNSIGNED NOT NULL,
                     total_rechazados INT UNSIGNED NOT NULL,
                     estado_conciliacion ENUM('CONCILIADO','DISCREPANCIA') NOT NULL,
-                    UNIQUE KEY uk_lote_importacion (lote_id)
+                    UNIQUE KEY uk_lote_importacion (coleccion_id,lote_id)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             """)
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS detalle_importacion_koha (
+                    coleccion_id CHAR(32) NOT NULL DEFAULT '',
                     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
                     lote_id VARCHAR(40) NOT NULL,
                     id_ficha_acceso INT UNSIGNED NOT NULL,
@@ -199,7 +236,7 @@ class MySQLWriter:
 
     def registrar_existe(self, id_ficha: int) -> bool:
         with self.conn.cursor() as cur:
-            cur.execute('SELECT id FROM registros_marc WHERE id_ficha_acceso = %s', (id_ficha,))
+            cur.execute('SELECT id FROM registros_marc WHERE id_ficha_acceso = %s AND coleccion_id = %s', (id_ficha, self.coleccion_id))
             return cur.fetchone() is not None
 
     @contextmanager
@@ -224,9 +261,9 @@ class MySQLWriter:
         with self.conn.cursor() as cur:
             cur.execute(
                 'INSERT INTO registros_marc '
-                '(id_ficha_acceso, id_control, marca_marcxml, marca_iso2709, estado) '
-                'VALUES (%s, %s, %s, %s, %s)',
-                (id_ficha, id_control, marcxml, iso2709, 'NUEVO'),
+                '(id_ficha_acceso, id_control, marca_marcxml, marca_iso2709, estado, coleccion_id) '
+                'VALUES (%s, %s, %s, %s, %s, %s)',
+                (id_ficha, id_control, marcxml, iso2709, 'NUEVO', self.coleccion_id),
             )
             if not self._en_transaccion_ficha:
                 self.conn.commit()
@@ -237,8 +274,8 @@ class MySQLWriter:
         with self.conn.cursor() as cur:
             cur.execute(
                 'SELECT id FROM registros_marc '
-                'WHERE id_ficha_acceso = %s FOR UPDATE',
-                (id_ficha,),
+                'WHERE id_ficha_acceso = %s AND coleccion_id = %s FOR UPDATE',
+                (id_ficha, self.coleccion_id),
             )
             registro = cur.fetchone()
             if registro is None:
@@ -273,12 +310,12 @@ class MySQLWriter:
             cur.execute(
                 'INSERT INTO ejemplares_marc '
                 '(id_registro_marc, id_ficha_acceso, num_adqui, biblioteca, '
-                'branch_koha, volumen, ejemplar, tomo, accesible, fecha_ingreso, signatura) '
-                'VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
+                'branch_koha, volumen, ejemplar, tomo, accesible, fecha_ingreso, signatura, coleccion_id) '
+                'VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)',
                 (
                     id_registro_marc,
                     id_ficha,
-                    *self._valores_ejemplar(ejemplar, branch_koha, signatura),
+                    *self._valores_ejemplar(ejemplar, branch_koha, signatura), self.coleccion_id,
                 ),
             )
         if not self._en_transaccion_ficha:
@@ -312,8 +349,8 @@ class MySQLWriter:
                                       branch_mapping, signatura=None):
         with self.conn.cursor() as cur:
             cur.execute(
-                'SELECT id FROM registros_marc WHERE id_ficha_acceso = %s',
-                (id_ficha,),
+                'SELECT id FROM registros_marc WHERE id_ficha_acceso = %s AND coleccion_id = %s',
+                (id_ficha, self.coleccion_id),
             )
             registro = cur.fetchone()
             if registro is None:
@@ -322,8 +359,8 @@ class MySQLWriter:
             cur.execute(
                 'SELECT num_adqui, biblioteca, branch_koha, volumen, ejemplar, '
                 'tomo, accesible, fecha_ingreso, signatura '
-                'FROM ejemplares_marc WHERE id_ficha_acceso = %s',
-                (id_ficha,),
+                'FROM ejemplares_marc WHERE id_ficha_acceso = %s AND coleccion_id = %s',
+                (id_ficha, self.coleccion_id),
             )
             existentes = cur.fetchall()
 
@@ -406,13 +443,23 @@ class MySQLWriter:
             )
             return cur.fetchall()
 
+    def auditoria_revision(self, lote_id):
+        with self.conn.cursor() as cur:
+            cur.execute("SELECT id, id_ficha_acceso, estado, propuesto_por, fecha_creacion, decidido_por, "
+                        "fecha_decision FROM correcciones_marc WHERE lote_id=%s ORDER BY id", (lote_id,))
+            correcciones = cur.fetchall()
+            cur.execute("SELECT id_ficha_acceso, usuario, observacion, fecha FROM observaciones_revision "
+                        "WHERE lote_id=%s ORDER BY fecha,id", (lote_id,))
+            observaciones = cur.fetchall()
+        return correcciones, observaciones
+
     def obtener_estadisticas(self) -> Dict:
         with self.conn.cursor() as cur:
-            cur.execute('SELECT COUNT(*) AS total FROM registros_marc')
+            cur.execute('SELECT COUNT(*) AS total FROM registros_marc WHERE coleccion_id=%s', (self.coleccion_id,))
             total_registros = cur.fetchone()['total']
-            cur.execute('SELECT COUNT(*) AS total FROM ejemplares_marc')
+            cur.execute('SELECT COUNT(*) AS total FROM ejemplares_marc WHERE coleccion_id=%s', (self.coleccion_id,))
             total_ejemplares = cur.fetchone()['total']
-            cur.execute('SELECT estado, COUNT(*) AS cnt FROM registros_marc GROUP BY estado')
+            cur.execute('SELECT estado, COUNT(*) AS cnt FROM registros_marc WHERE coleccion_id=%s GROUP BY estado', (self.coleccion_id,))
             por_estado = {row['estado']: row['cnt'] for row in cur.fetchall()}
         return {
             'total_registros': total_registros,
@@ -431,9 +478,9 @@ class MySQLWriter:
                 'SELECT r.id_ficha_acceso, r.id_control, r.marca_marcxml, r.marca_iso2709, '
                 'r.estado, r.fecha_creacion, r.fecha_actualizacion, '
                 'EXISTS(SELECT 1 FROM registros_marc d WHERE d.id_control = r.id_control '
-                'AND d.id <> r.id) AS duplicado FROM registros_marc r '
-                f'WHERE r.id_ficha_acceso IN ({marcadores}) ORDER BY r.id_ficha_acceso',
-                tuple(fichas),
+                'AND d.coleccion_id=r.coleccion_id AND d.id <> r.id) AS duplicado FROM registros_marc r '
+                f'WHERE r.coleccion_id=%s AND r.id_ficha_acceso IN ({marcadores}) ORDER BY r.id_ficha_acceso',
+                (self.coleccion_id, *fichas),
             )
             return cur.fetchall()
 
@@ -455,15 +502,15 @@ class MySQLWriter:
                     'e.fecha_ingreso, e.signatura '
                     'FROM ejemplares_marc e '
                     'JOIN registros_marc r ON r.id = e.id_registro_marc '
-                    f'WHERE r.id_ficha_acceso IN ({marcadores}) '
+                    f'WHERE r.coleccion_id=%s AND r.id_ficha_acceso IN ({marcadores}) '
                     'ORDER BY r.id_ficha_acceso, e.id',
-                    tuple(fichas),
+                    (self.coleccion_id, *fichas),
                 )
             ejemplares = cur.fetchall()
             for registro in registros:
                 if registro.get('estado') == 'ERROR' and not registro.get('marca_marcxml') and not registro.get('marca_iso2709'):
                     cur.execute('SELECT b.campos_json FROM borradores_revision_marc b JOIN registros_marc r '
-                                'ON r.id=b.id_registro WHERE r.id_ficha_acceso=%s', (registro['id_ficha_acceso'],))
+                                'ON r.id=b.id_registro WHERE r.id_ficha_acceso=%s AND r.coleccion_id=%s', (registro['id_ficha_acceso'], self.coleccion_id))
                     borrador = cur.fetchone()
                     if borrador:
                         registro['borrador_marc'] = borrador['campos_json']
@@ -501,8 +548,8 @@ class MySQLWriter:
                 # Bloqueo y huella detectan cambios concurrentes al proponer.
                 cur.execute(
                     'SELECT marca_marcxml, marca_iso2709 FROM registros_marc '
-                    'WHERE id_ficha_acceso = %s FOR UPDATE',
-                    (id_ficha,),
+                    'WHERE id_ficha_acceso = %s AND coleccion_id = %s FOR UPDATE',
+                    (id_ficha, self.coleccion_id),
                 )
                 actual = cur.fetchone()
                 if actual is None:
@@ -553,15 +600,15 @@ class MySQLWriter:
                 "r.marca_marcxml AS marca_marcxml_actual, "
                 "r.marca_iso2709 AS marca_iso2709_actual "
                 "FROM correcciones_marc c JOIN registros_marc r "
-                "ON r.id_ficha_acceso = c.id_ficha_acceso "
+                "ON r.id_ficha_acceso = c.id_ficha_acceso AND r.coleccion_id=%s "
                 "WHERE c.lote_id = %s AND c.estado = 'PENDIENTE' "
                 "ORDER BY c.fecha_creacion, c.id",
-                (lote_id,),
+                (self.coleccion_id, lote_id),
             )
             return cur.fetchall()
 
     def resolver_correccion(self, propuesta_id, lote_id, usuario,
-                            aprobar, *, perfil_actual=None):
+                            aprobar, *, perfil_actual=None, antes_de_aplicar=None):
         # El perfil viene de la sesión, nunca del autor o del contenido de la propuesta.
         requerir_permiso(perfil_actual, 'aprobar_correccion' if aprobar else 'rechazar_correccion')
         estado_final = 'APROBADA' if aprobar else 'RECHAZADA'
@@ -593,8 +640,8 @@ class MySQLWriter:
                     )
                     cur.execute(
                         'SELECT marca_marcxml, marca_iso2709 FROM registros_marc '
-                        'WHERE id_ficha_acceso = %s FOR UPDATE',
-                        (propuesta['id_ficha_acceso'],),
+                        'WHERE id_ficha_acceso = %s AND coleccion_id = %s FOR UPDATE',
+                        (propuesta['id_ficha_acceso'], self.coleccion_id),
                     )
                     actual = cur.fetchone()
                     if actual is None or self.huella_registro(
@@ -608,11 +655,11 @@ class MySQLWriter:
                     cur.execute(
                         "UPDATE registros_marc SET marca_marcxml = %s, "
                         "marca_iso2709 = %s, id_control = %s, estado = 'VALIDADO' "
-                        'WHERE id_ficha_acceso = %s',
+                        'WHERE id_ficha_acceso = %s AND coleccion_id = %s',
                         (
                             propuesta['marca_marcxml_propuesta'],
                             propuesta['marca_iso2709_propuesta'],
-                            id_control, propuesta['id_ficha_acceso'],
+                            id_control, propuesta['id_ficha_acceso'], self.coleccion_id,
                         ),
                     )
                 cur.execute(
@@ -630,7 +677,8 @@ class MySQLWriter:
                     ),
                 )
 
-        
+            if aprobar and antes_de_aplicar:
+                antes_de_aplicar()
             self.conn.commit()
             return estado_final
         except Exception:
@@ -665,8 +713,8 @@ class MySQLWriter:
         marcadores = ','.join(['%s'] * len(ids_koha))
         with self.conn.cursor() as cur:
             cur.execute(
-                f"SELECT id_ficha_acceso FROM registros_marc WHERE id_ficha_acceso IN ({marcadores})",
-                tuple(ids_koha),
+                f"SELECT id_ficha_acceso FROM registros_marc WHERE coleccion_id=%s AND id_ficha_acceso IN ({marcadores})",
+                (self.coleccion_id, *ids_koha),
             )
             existentes_mysql = {row['id_ficha_acceso'] for row in cur.fetchall()}
 
@@ -692,8 +740,8 @@ class MySQLWriter:
                 cur.execute(
                     """
                     INSERT INTO importaciones_koha
-                    (lote_id, usuario, total_enviados, total_aceptados, total_rechazados, estado_conciliacion)
-                    VALUES (%s, %s, %s, %s, %s, %s)
+                    (coleccion_id, lote_id, usuario, total_enviados, total_aceptados, total_rechazados, estado_conciliacion)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
                     ON DUPLICATE KEY UPDATE
                         usuario = VALUES(usuario),
                         total_enviados = VALUES(total_enviados),
@@ -702,20 +750,20 @@ class MySQLWriter:
                         estado_conciliacion = VALUES(estado_conciliacion),
                         fecha_importacion = CURRENT_TIMESTAMP
                     """,
-                    (lote_id, usuario, total_enviados, conteo_koha_aceptados,
+                    (self.coleccion_id, lote_id, usuario, total_enviados, conteo_koha_aceptados,
                      conteo_koha_rechazados, estado_conciliacion)
                 )
-                cur.execute("DELETE FROM detalle_importacion_koha WHERE lote_id = %s", (lote_id,))
+                cur.execute("DELETE FROM detalle_importacion_koha WHERE lote_id = %s AND coleccion_id=%s", (lote_id, self.coleccion_id))
 
                 for reg in resultados_registros:
                     cur.execute(
                         """
                         INSERT INTO detalle_importacion_koha
-                        (lote_id, id_ficha_acceso, id_control, biblionumber_koha, resultado, causa_rechazo)
-                        VALUES (%s, %s, %s, %s, %s, %s)
+                        (coleccion_id, lote_id, id_ficha_acceso, id_control, biblionumber_koha, resultado, causa_rechazo)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s)
                         """,
                         (
-                            lote_id,
+                            self.coleccion_id, lote_id,
                             reg['id_ficha_acceso'],
                             reg.get('id_control', ''),
                             reg.get('biblionumber_koha'),
@@ -726,8 +774,8 @@ class MySQLWriter:
                     # Actualizar estado en registros_marc si fue rechazado para trazabilidad
                     if reg['resultado'] == 'RECHAZADO':
                         cur.execute(
-                            "UPDATE registros_marc SET estado = 'ERROR' WHERE id_ficha_acceso = %s",
-                            (reg['id_ficha_acceso'],)
+                            "UPDATE registros_marc SET estado = 'ERROR' WHERE id_ficha_acceso = %s AND coleccion_id=%s",
+                            (reg['id_ficha_acceso'], self.coleccion_id)
                         )
 
                 cur.execute(
@@ -752,7 +800,7 @@ class MySQLWriter:
 
     def obtener_resumen_koha(self, lote_id: str) -> Optional[dict]:
         with self.conn.cursor() as cur:
-            cur.execute("SELECT * FROM importaciones_koha WHERE lote_id = %s", (lote_id,))
+            cur.execute("SELECT * FROM importaciones_koha WHERE lote_id = %s AND coleccion_id=%s", (lote_id, self.coleccion_id))
             return cur.fetchone()
 
     def listar_detalle_koha(self, lote_id: str, filtro_estado: str = 'TODOS', busqueda: str = '') -> list:
@@ -760,10 +808,10 @@ class MySQLWriter:
             SELECT d.id_ficha_acceso, d.id_control, d.biblionumber_koha,
                    d.resultado, d.causa_rechazo, r.estado AS estado_marc
             FROM detalle_importacion_koha d
-            LEFT JOIN registros_marc r ON r.id_ficha_acceso = d.id_ficha_acceso
-            WHERE d.lote_id = %s
+            LEFT JOIN registros_marc r ON r.id_ficha_acceso = d.id_ficha_acceso AND r.coleccion_id=d.coleccion_id
+            WHERE d.coleccion_id=%s AND d.lote_id = %s
         """
-        params = [lote_id]
+        params = [self.coleccion_id, lote_id]
         if filtro_estado in ('ACEPTADO', 'RECHAZADO'):
             sql += " AND d.resultado = %s"
             params.append(filtro_estado)
@@ -781,6 +829,7 @@ class MySQLWriter:
         """Devuelve los IDs de lote registrados en importaciones_koha ordenados del más reciente al más antiguo."""
         with self.conn.cursor() as cur:
             cur.execute(
-                "SELECT lote_id FROM importaciones_koha ORDER BY fecha_importacion DESC, id DESC"
+                "SELECT lote_id FROM importaciones_koha WHERE coleccion_id=%s ORDER BY fecha_importacion DESC, id DESC",
+                (self.coleccion_id,),
             )
             return [row['lote_id'] for row in cur.fetchall()]

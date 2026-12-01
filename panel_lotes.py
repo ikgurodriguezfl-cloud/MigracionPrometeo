@@ -3,9 +3,7 @@ from collections import defaultdict, deque
 
 from dataclasses import asdict
 from datetime import date, datetime, timedelta
-import base64
 import csv
-import html
 from io import BytesIO, StringIO
 import json
 import os
@@ -25,6 +23,7 @@ from avisos import AvisoUsuario, mensaje_error
 from validacion_marc import (ERROR as ERROR_MARC, estado_ficha, es_repetible, fuente_catalogacion_008, inspeccionar_copias,
                              validar_ficha)
 
+from informe_revision import generar_html, generar_pdf
 from lotes import ESTADOS, ETAPAS, lotes_de_ejemplo
 from ui_kit import (
     FONDO, SUPERFICIE, SUPERFICIE_ALT, TEXTO, TEXTO_SECUNDARIO, TEXTO_MUTADO, TEXTO_INVERSO,
@@ -48,146 +47,6 @@ def _celda_csv(valor):
     if isinstance(valor, str) and valor.lstrip().startswith(('=', '+', '-', '@')):
         return "'" + valor
     return valor
-
-
-def _imagen_incrustada(nombre):
-    ruta = Path(__file__).parent / 'assets' / nombre
-    with ruta.open('rb') as archivo:
-        contenido = base64.b64encode(archivo.read()).decode('ascii')
-    return f'data:image/png;base64,{contenido}'
-
-
-def _plantilla_html_lote(lote, demostracion, filas, traza_completa):
-    escapar = lambda valor: html.escape(str(valor if valor is not None else '—'), quote=True)
-    logos = (
-        ('logo_nayarit.png', 'Gobierno de Nayarit'),
-        ('logo_biblioteca_solon.png', 'Biblioteca Pública Central Estatal Solón Argüello'),
-        ('emblema_nayarit.png', 'Emblema institucional de Nayarit'),
-    )
-    limite_aplicado = (
-        'Todas las fichas disponibles'
-        if lote.total_objetivo >= lote.total_recibidos
-        else f'Hasta {lote.total_objetivo:,} de {lote.total_recibidos:,} fichas'
-    )
-    manejo_existentes = (
-        'Se omiten'
-        if lote.omitir_existentes
-        else 'Se actualiza el MARC y se agregan ejemplares faltantes; los existentes se conservan'
-    )
-    actualizadas = (
-        sum(
-            1 for fila in filas or []
-            if any(
-                motivo.startswith('Ficha actualizada.')
-                for motivo in fila.get('motivos', [])
-            )
-        )
-        if traza_completa else 'Sin detalle'
-    )
-    tarjetas = (
-        ('Folio del lote', lote.id),
-        ('Tipo de operación', 'Reprocesamiento' if lote.lote_origen else 'Migración'),
-        ('Estado', ESTADOS[lote.estado]),
-        ('Etapa', ETAPAS[lote.etapa]),
-        ('Responsable de la migración', lote.usuario or 'Sin registrar'),
-        ('Inicio de ejecución', lote.iniciado_en or 'Sin registrar'),
-        ('Creación del lote', lote.creado_en),
-        ('Última actualización', lote.actualizado_en),
-        ('Archivo de origen', os.path.basename(lote.fuente)),
-        ('Destino', f"{lote.destino.get('host', '—')}:{lote.destino.get('port', '—')} / {lote.destino.get('database', '—')}"),
-        ('Alcance aplicado', limite_aplicado),
-        ('Tratamiento de fichas existentes', manejo_existentes),
-        ('Lote de origen', lote.lote_origen or 'No aplica'),
-        ('Versión de reglas bibliográficas', lote.version_mapeo or 'Sin registrar'),
-        ('Revisión confirmada por', lote.revision_confirmada_por or 'Pendiente'),
-        ('Fecha de confirmación de revisión', lote.revision_confirmada_en or 'Pendiente'),
-        ('Trazabilidad por ficha', 'Completa' if traza_completa else 'Parcial: historial anterior sin detalle por ficha'),
-    )
-    metricas = (
-        ('Registros recibidos', lote.total_recibidos),
-        ('Registros en alcance', lote.total_objetivo),
-        ('Procesados', lote.procesados),
-        ('Convertidos o actualizados', lote.correctos),
-        ('Actualizados', actualizadas),
-        ('Omitidos', lote.omitidos),
-        ('Rechazados', lote.errores),
-        ('Pendientes', lote.pendientes),
-        ('Fuera del alcance', lote.total_recibidos - lote.total_objetivo),
-        ('Ejemplares', lote.ejemplares),
-        ('Fichas guardadas con errores por corregir', lote.bloqueos_marc if lote.bloqueos_marc is not None else 'Sin registro'),
-        ('Avance', f'{lote.progreso:g}%'),
-    )
-    filas_resultado = ''.join(
-        '<tr>' + ''.join(
-            f'<td>{escapar(valor)}</td>' for valor in (
-                fila.get('id', '—'), fila.get('referencia', ''),
-                fila.get('estado', ''), fila.get('titulo', ''),
-                ' | '.join(fila.get('motivos', [])) or '—',
-            )
-        ) + '</tr>'
-        for fila in (filas or [])
-    )
-    if not filas_resultado:
-        filas_resultado = '<tr><td colspan="5">No hay detalle de fichas disponible.</td></tr>'
-    actividad = ''.join(
-        f'<tr><td>{escapar(item["fecha"])}</td><td>{escapar(item["mensaje"])}</td></tr>'
-        for item in lote.actividad
-    ) or '<tr><td colspan="2">No hay eventos registrados.</td></tr>'
-    incidencias = ''.join(
-        f'<tr><td>{escapar(item["referencia"])}</td><td>{escapar(item["mensaje"])}</td></tr>'
-        for item in lote.incidencias
-    ) or '<tr><td colspan="2">No se registraron incidencias.</td></tr>'
-    cabecera_logos = ''.join(
-        f'<img src="{_imagen_incrustada(nombre)}" alt="{escapar(descripcion)}">'
-        for nombre, descripcion in logos
-    )
-    contenido = ''.join(
-        f'<tr><th>{escapar(etiqueta)}</th><td>{escapar(valor)}</td></tr>'
-        for etiqueta, valor in tarjetas
-    )
-    resumen = ''.join(
-        f'<div class="metrica"><span>{escapar(etiqueta)}</span><strong>{escapar(valor)}</strong></div>'
-        for etiqueta, valor in metricas
-    )
-    tipo = 'REPROCESAMIENTO' if lote.lote_origen else 'MIGRACIÓN'
-    marca_demo = '<p class="demo">INFORME DE DEMOSTRACIÓN — no corresponde a una migración real</p>' if demostracion else ''
-    return f"""<!doctype html>
-<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Informe de migración {escapar(lote.id)}</title>
-<style>
-@page {{ size: A4; margin: 16mm; }}
-* {{ box-sizing: border-box; }}
-body {{ margin: 0; color: #000000; font: 10.5pt Calibri, Arial, sans-serif; line-height: 1.4; }}
-header {{ display: flex; align-items: center; justify-content: space-between; gap: 18px; border-bottom: 2px solid #000000; padding-bottom: 14px; }}
-.logos {{ display: flex; align-items: center; justify-content: space-between; gap: 14px; width: 100%; }}
-.logos img {{ max-width: 29%; max-height: 84px; object-fit: contain; }}
-h1 {{ color: #000000; font-size: 19pt; margin: 22px 0 4px; }}
-h2 {{ color: #000000; font-size: 13pt; margin: 24px 0 8px; border-bottom: 1px solid #555555; padding-bottom: 5px; }}
-.subtitulo {{ color: #000000; margin: 0 0 14px; }}
-.demo {{ background: #fff3cd; color: #000000; padding: 8px; font-weight: bold; }}
-.metricas {{ display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; }}
-.metrica {{ background: #f5f5f5; border: 1px solid #777777; padding: 9px; min-height: 52px; }}
-.metrica span {{ display: block; color: #000000; font-size: 9pt; }}
-.metrica strong {{ display: block; color: #000000; margin-top: 4px; font-size: 12pt; }}
-table {{ border-collapse: collapse; width: 100%; margin-top: 8px; table-layout: fixed; }}
-th, td {{ border: 1px solid #777777; color: #000000; padding: 7px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }}
-th {{ background: #eeeeee; width: 31%; }}
-.detalle th {{ width: auto; background: #e5e5e5; color: #000000; }}
-.detalle td {{ font-size: 8.5pt; }}
-footer {{ margin-top: 26px; border-top: 1px solid #555555; padding-top: 8px; color: #000000; font-size: 9pt; }}
-@media print {{ tr, .metrica {{ break-inside: avoid; }} h2 {{ break-after: avoid; }} }}
-@media screen and (max-width: 760px) {{ .metricas {{ grid-template-columns: repeat(2, 1fr); }} }}
-</style></head><body>
-<header><div class="logos">{cabecera_logos}</div></header>
-{marca_demo}<h1>Informe institucional del proceso de {tipo.lower()} de registros bibliográficos</h1>
-<p class="subtitulo">NexoMARC · Informe de ejecución y trazabilidad · Generado el {escapar(datetime.now().astimezone().isoformat(timespec='minutes'))}</p>
-<h2>1. Identificación del proceso</h2><table>{contenido}</table>
-<h2>2. Resumen de resultados</h2><div class="metricas">{resumen}</div>
-<h2>3. Registro cronológico de actividad</h2><table><thead><tr><th>Fecha y hora</th><th>Evento</th></tr></thead><tbody>{actividad}</tbody></table>
-<h2>4. Incidencias y observaciones</h2><table><thead><tr><th>Referencia</th><th>Detalle</th></tr></thead><tbody>{incidencias}</tbody></table>
-<h2>5. Detalle de fichas procesadas</h2><table class="detalle"><thead><tr><th>Número de ficha</th><th>Referencia</th><th>Resultado</th><th>Título</th><th>Motivos / observaciones</th></tr></thead><tbody>{filas_resultado}</tbody></table>
-<footer>Documento generado por NexoMARC. Los datos corresponden al historial local disponible para este lote.</footer>
-</body></html>"""
 
 
 def texto_incidencias_lote(lote, anteriores=None, mostrar_advertencias=False):
@@ -221,8 +80,8 @@ def texto_incidencias_lote(lote, anteriores=None, mostrar_advertencias=False):
     return '\n'.join(lineas)
 
 
-def escribir_reporte_lote(ruta, lote, demostracion=False):
-    """Exporta el informe HTML, el detalle CSV o el resumen JSON del lote."""
+def escribir_reporte_lote(ruta, lote, demostracion=False, revision=None):
+    """Escribe PDF, HTML, CSV o JSON mediante reemplazo atómico."""
     ruta = Path(ruta)
     filas = lote.resultados
     traza_completa = filas is not None
@@ -234,6 +93,12 @@ def escribir_reporte_lote(ruta, lote, demostracion=False):
         ]
     temporal = None
     try:
+        if ruta.suffix.lower() == '.pdf':
+            with NamedTemporaryFile(dir=ruta.parent, delete=False) as archivo:
+                temporal = archivo.name
+            generar_pdf(temporal, lote, demostracion, filas, traza_completa, revision)
+            os.replace(temporal, ruta)
+            return
         es_csv = ruta.suffix.lower() == '.csv'
         es_html = ruta.suffix.lower() in ('.html', '.htm')
         with NamedTemporaryFile('w', encoding='utf-8-sig' if es_csv else 'utf-8',
@@ -241,7 +106,7 @@ def escribir_reporte_lote(ruta, lote, demostracion=False):
             temporal = archivo.name
             if es_csv:
                 metadatos = {
-                    'lote': lote.id, 'origen': os.path.basename(lote.fuente),
+                    'lote': lote.id, 'numero_coleccion': lote.numero_coleccion, 'origen': os.path.basename(lote.fuente),
                     'lote_anterior': lote.lote_origen, 'usuario': lote.usuario or 'Sin registrar',
                     'fecha_ejecucion': lote.iniciado_en, 'creado_en': lote.creado_en,
                     'actualizado_en': lote.actualizado_en, 'estado_lote': ESTADOS[lote.estado],
@@ -263,8 +128,8 @@ def escribir_reporte_lote(ruta, lote, demostracion=False):
                                fila['titulo'], ' | '.join(fila['motivos'])) if fila else ('',) * len(columnas)
                     escritor.writerow((*datos_lote, *map(_celda_csv, valores)))
             elif es_html:
-                archivo.write(_plantilla_html_lote(
-                    lote, demostracion, filas, traza_completa,
+                archivo.write(generar_html(
+                    lote, demostracion, filas, traza_completa, revision,
                 ))
             else:
                 json.dump({
@@ -610,6 +475,15 @@ def record_para_edicion(registro):
     )
 
 
+def incidencias_revision(registro, perfil):
+    _, issues = inspeccionar_copias(registro.get('marca_marcxml'), registro.get('marca_iso2709'),
+                                    perfil, registro.get('duplicado'))
+    if registro.get('borrador_marc'):
+        borrador, _ = record_para_edicion(registro)
+        issues.extend(validar_ficha(borrador, perfil))
+    return issues
+
+
 def texto_subcampos(campo):
     def escapar(valor):
         return valor.replace('\\', '\\\\').replace('|', '\\|')
@@ -676,7 +550,7 @@ class PanelLotes(ttk.Frame):
                  listar_observaciones, registrar_observacion,
                  conexiones, detener, reprocesar, obtener, publicar, framework=None,
                  posicion_convertida=None, bloqueos_anteriores=None,
-                 confirmar_revision=None):
+                 confirmar_revision=None, obtener_informe=None):
         super().__init__(parent, padding=24, style='Panel.TFrame')
         self.framework = framework or dict
         self.listar = listar
@@ -698,6 +572,7 @@ class PanelLotes(ttk.Frame):
         self.conexiones = conexiones
         self.detener = detener
         self.reprocesar = reprocesar
+        self.obtener_informe = obtener_informe
         self.confirmar_revision = confirmar_revision
         self.seleccionado = None
         self.lotes = []
@@ -1648,6 +1523,7 @@ class PanelLotes(ttk.Frame):
             usuario = f'Ejecutada por {lote.usuario}' if lote.usuario else 'Usuario sin registrar'
             self.etapa.config(text=(
                 usuario
+                + (f' · Colección {lote.numero_coleccion}' if lote.numero_coleccion else '')
                 + (f' · {inicio}' if inicio else '')
                 + f'\n{ETAPAS[lote.etapa]}'
             ))
@@ -1837,9 +1713,13 @@ class PanelLotes(ttk.Frame):
             style='Panel.TLabel',
         ).grid(row=1, column=1, sticky='w', pady=(0, 4))
 
+        cambios_aplicados = False
+
         def cerrar_revision():
             self._historial_paginas.pop('revision', None)
             ventana.destroy()
+            if cambios_aplicados:
+                self.actualizar(seleccionar=lote.id)
             self._mostrar_pagina_historial('detalle')
             self._cabecera_panel.grid()
             if self.demo.get():
@@ -1862,12 +1742,12 @@ class PanelLotes(ttk.Frame):
             if not messagebox.askyesno(
                 'Confirmar revisión',
                 f'¿Confirmas que terminaste de revisar el lote {lote.id}? '
-                'Al confirmarlo, podrás descargar sus fichas.',
+                'Al confirmar podrás guardar el informe en PDF y descargar las fichas.',
                 parent=ventana,
             ):
                 return
             try:
-                self.confirmar_revision(lote.id)
+                informe = self.confirmar_revision(lote.id)
             except Exception as exc:
                 messagebox.showerror(
                     'No se pudo confirmar la revisión',
@@ -1877,6 +1757,7 @@ class PanelLotes(ttk.Frame):
                 return
             cerrar_revision()
             self.actualizar(seleccionar=lote.id)
+            self._guardar_informe(lote, False, informe=informe, pdf=True)
 
         ttk.Button(
             ruta_revision, text='← Volver al lote',
@@ -1924,10 +1805,12 @@ class PanelLotes(ttk.Frame):
 
         ajuste_pendiente = ventana.after_idle(ajustar_divisor)
         busqueda_pendiente = None
+        filtro_pendiente = None
+        foco_pendiente = None
 
         def cancelar_temporizadores(evento):
             if evento.widget is ventana:
-                for pendiente in (ajuste_pendiente, busqueda_pendiente):
+                for pendiente in (ajuste_pendiente, busqueda_pendiente, filtro_pendiente, foco_pendiente):
                     if pendiente is not None:
                         ventana.after_cancel(pendiente)
         ventana.bind('<Destroy>', cancelar_temporizadores, add='+')
@@ -1941,6 +1824,12 @@ class PanelLotes(ttk.Frame):
         ttk.Label(
             encabezado_lista, text='Fichas del lote', style='Nombre.TLabel',
         ).pack(side='left')
+        opciones_estado = {'Todas las fichas': None, 'Fichas con errores': 'Con errores',
+                           'Fichas con advertencias': 'Con advertencias', 'Fichas válidas': 'Válida'}
+        selector_estado = ttk.Combobox(encabezado_lista, state='readonly', values=list(opciones_estado), width=22)
+        selector_estado.current(0)
+        selector_estado.pack(side='bottom', anchor='w', before=encabezado_lista.winfo_children()[0],
+                             pady=(ESPACIO_XS, 0))
         lista_registros = ttk.Treeview(
             listado, columns=('ficha', 'estado'),
             show='headings', selectmode='browse', style='Lotes.Treeview',
@@ -2103,6 +1992,10 @@ class PanelLotes(ttk.Frame):
             return boton
 
         inicio_pagina = 0
+        filtro_activo = None
+        indice_estados = None
+        generacion_filtro = 0
+        refrescar_revision = False
         registros_actuales = []
         registro_seleccionado = [None]
 
@@ -2134,10 +2027,14 @@ class PanelLotes(ttk.Frame):
             return contenido, pagina
 
         def cerrar_pagina_auxiliar(clave, pagina):
+            nonlocal refrescar_revision
             if self._historial_paginas.get(clave) is pagina:
                 self._historial_paginas.pop(clave)
             pagina.destroy()
             self._mostrar_pagina_historial('revision')
+            if clave == 'propuestas' and refrescar_revision:
+                refrescar_revision = False
+                aplicar_filtro(conservar=True)
 
         def mostrar_registro(_evento=None):
             seleccion = lista_registros.selection()
@@ -2151,6 +2048,7 @@ class PanelLotes(ttk.Frame):
             if registro is None:
                 return
             registro_seleccionado[0] = registro
+            boton_editar.configure(state='normal' if politica_revision.get('proponer_correccion') else 'disabled')
             boton_observaciones.configure(
                 state='normal' if self.politica(
                     lote, self.demo.get(),
@@ -2736,7 +2634,7 @@ class PanelLotes(ttk.Frame):
             ).grid(row=0, column=0, sticky='w', padx=14, pady=10)
             propuesta_tabla = ttk.Treeview(
                 revision, columns=('ficha', 'usuario', 'fecha'),
-                show='headings', height=5, style='Lotes.Treeview',
+                show='headings', selectmode='browse', height=5, style='Lotes.Treeview',
             )
             for columna, titulo, ancho in (
                 ('ficha', 'Ficha', 100), ('usuario', 'Propuesta por', 150),
@@ -2744,7 +2642,10 @@ class PanelLotes(ttk.Frame):
             ):
                 propuesta_tabla.heading(columna, text=titulo)
                 propuesta_tabla.column(columna, width=ancho, anchor='center')
-            propuesta_tabla.grid(row=1, column=0, sticky='new', padx=14)
+            propuesta_tabla.grid(row=1, column=0, sticky='nsew', padx=(14,0))
+            barra_propuestas = ttk.Scrollbar(revision, command=propuesta_tabla.yview)
+            barra_propuestas.grid(row=1, column=1, sticky='ns', padx=(0,14))
+            propuesta_tabla.configure(yscrollcommand=barra_propuestas.set)
             for propuesta in propuestas:
                 propuesta_tabla.insert(
                     '', 'end', iid=str(propuesta['id']),
@@ -2855,6 +2756,7 @@ class PanelLotes(ttk.Frame):
                 )
 
             def resolver_seleccion(aprobar):
+                nonlocal indice_estados, refrescar_revision, cambios_aplicados, generacion_filtro
                 seleccion = propuesta_tabla.selection()
                 if not seleccion:
                     messagebox.showwarning(
@@ -2888,10 +2790,26 @@ class PanelLotes(ttk.Frame):
                         parent=revision,
                     )
                     return
-                cerrar_pagina_auxiliar('propuestas', pagina_propuestas)
-                self.actualizar(seleccionar=lote.id)
-                self._mostrar_pagina_historial('revision')
-                cargar_pagina(inicio_pagina, seleccionar=next(p['id_ficha_acceso'] for p in propuestas if p['id'] == propuesta_id))
+                posicion = propuesta_tabla.index(seleccion[0])
+                desplazamiento = propuesta_tabla.yview()[0]
+                propuestas.remove(propuesta)
+                propuesta_tabla.delete(seleccion[0])
+                if aprobar:
+                    indice_estados = None
+                    generacion_filtro += 1
+                    refrescar_revision = cambios_aplicados = True
+                pendientes = propuesta_tabla.get_children()
+                if pendientes:
+                    siguiente = pendientes[min(posicion, len(pendientes)-1)]
+                    propuesta_tabla.selection_set(siguiente)
+                    propuesta_tabla.focus(siguiente)
+                    propuesta_tabla.yview_moveto(desplazamiento)
+                    propuesta_tabla.see(siguiente)
+                else:
+                    for tabla in vistas_comparacion:
+                        tabla.delete(*tabla.get_children())
+                    estado_propuesta.configure(text='Todas las propuestas de esta lista están resueltas.')
+                pintar_propuesta()
 
             propuesta_tabla.bind('<<TreeviewSelect>>', pintar_propuesta)
             botonera = ttk.Frame(revision, padding=12)
@@ -2915,51 +2833,122 @@ class PanelLotes(ttk.Frame):
             propuesta_tabla.selection_set(str(propuestas[0]['id']))
             pintar_propuesta()
 
+        def total_visible():
+            return len(indice_estados[filtro_activo]) if filtro_activo and indice_estados is not None else lote.correctos
+
+        def aplicar_filtro(_evento=None, conservar=False):
+            nonlocal indice_estados, filtro_activo, generacion_filtro, busqueda_pendiente, filtro_pendiente
+            generacion_filtro += 1
+            if filtro_pendiente is not None:
+                ventana.after_cancel(filtro_pendiente)
+                filtro_pendiente = None
+            turno = generacion_filtro
+            if busqueda_pendiente is not None:
+                ventana.after_cancel(busqueda_pendiente)
+                busqueda_pendiente = None
+            elegido = opciones_estado[selector_estado.get()]
+            anterior = registro_seleccionado[0]
+            ficha = anterior['id_ficha_acceso'] if conservar and anterior else None
+
+            def presentar():
+                nonlocal filtro_activo
+                filtro_activo = elegido
+                inicio = inicio_pagina if conservar else 0
+                if elegido and ficha is not None:
+                    inicio = next((i for i, (fid, _) in enumerate(indice_estados[elegido]) if fid == ficha), inicio)
+                inicio = min(inicio, max(0, total_visible()-1)) // tamano_pagina * tamano_pagina
+                cargar_pagina(inicio, seleccionar=ficha)
+
+            if not elegido or indice_estados is not None:
+                presentar()
+                return
+            grupos = {estado: [] for estado in opciones_estado.values() if estado}
+            def indexar(inicio):
+                nonlocal indice_estados, filtro_pendiente
+                filtro_pendiente = None
+                if not ventana.winfo_exists() or turno != generacion_filtro:
+                    return
+                try:
+                    pagina = self.revisar(lote.id, inicio, tamano_pagina)
+                    if pagina is None:
+                        raise AvisoUsuario('Se canceló la consulta del filtro.')
+                    for r in pagina:
+                        estado = estado_ficha(incidencias_revision(r, perfil))
+                        grupos[estado].append((r['id_ficha_acceso'], inicio))
+                except Exception as exc:
+                    selector_estado.set(next(k for k,v in opciones_estado.items() if v == filtro_activo))
+                    messagebox.showerror('Filtro de fichas', mensaje_error(exc, 'No se pudo consultar el lote completo.'), parent=ventana)
+                    estado_pagina.configure(text='Consulta del filtro interrumpida.')
+                    return
+                siguiente = inicio + tamano_pagina
+                if siguiente < lote.correctos:
+                    estado_pagina.configure(text=f'Clasificando {siguiente:,} de {lote.correctos:,}')
+                    filtro_pendiente = ventana.after(1, indexar, siguiente)
+                else:
+                    indice_estados = grupos
+                    presentar()
+            indexar(0)
+
+        selector_estado.bind('<<ComboboxSelected>>', aplicar_filtro)
+
         def cargar_pagina(inicio, inicial=None, seleccionar=None):
-            nonlocal inicio_pagina, registros_actuales
+            nonlocal inicio_pagina, registros_actuales, indice_estados
             try:
-                pagina = (
-                    inicial if inicial is not None
-                    else self.revisar(lote.id, inicio, tamano_pagina)
-                )
+                if filtro_activo and indice_estados is not None:
+                    grupo = indice_estados[filtro_activo][inicio:inicio+tamano_pagina]
+                    por_id = {}
+                    for origen in dict.fromkeys(offset for _, offset in grupo):
+                        bloque = self.revisar(lote.id, origen, tamano_pagina)
+                        if bloque is None:
+                            return
+                        por_id.update((r['id_ficha_acceso'], r) for r in bloque)
+                    pagina = [por_id[fid] for fid, _ in grupo]
+                else:
+                    pagina = inicial if inicial is not None else self.revisar(lote.id, inicio, tamano_pagina)
                 if pagina is None:
                     return
-                if not pagina:
-                    raise ValueError('El lote no contiene registros para esta página.')
+                for registro in pagina:
+                    registro['incidencias_actuales'] = incidencias_revision(registro, perfil)
+                if filtro_activo and any(estado_ficha(r['incidencias_actuales']) != filtro_activo for r in pagina):
+                    indice_estados = None
+                    aplicar_filtro()
+                    return
             except Exception as exc:
-                messagebox.showerror(
-                    'No se pudieron consultar los registros', mensaje_error(exc, 'No se pudieron cargar las fichas. Revisa la conexión del lote e inténtalo de nuevo.'),
-                    parent=ventana,
-                )
+                messagebox.showerror('No se pudieron consultar los registros', mensaje_error(exc,
+                    'No se pudieron cargar las fichas. Revisa la conexión del lote e inténtalo de nuevo.'), parent=ventana)
                 return
             inicio_pagina = inicio
             registros_actuales = pagina
             lista_registros.delete(*lista_registros.get_children())
             for registro in registros_actuales:
                 ficha = str(registro['id_ficha_acceso'])
-                _, issues = inspeccionar_copias(registro.get('marca_marcxml'), registro.get('marca_iso2709'),
-                                                perfil, registro.get('duplicado'))
-                if registro.get('borrador_marc'):
-                    borrador, _ = record_para_edicion(registro)
-                    issues.extend(validar_ficha(borrador, perfil))
-                registro['incidencias_actuales'] = issues
-                lista_registros.insert(
-                    '', 'end', iid=ficha,
-                    values=(
-                        ficha, estado_ficha(issues),
-                    ),
-                )
+                lista_registros.insert('', 'end', iid=ficha, values=(ficha, estado_ficha(registro['incidencias_actuales'])))
             fin = inicio_pagina + len(registros_actuales)
             estado_pagina.config(
                 text=f'Registros {inicio_pagina + 1:,}–{fin:,} de '
-                     f'{lote.correctos:,} convertidos',
+                     f'{total_visible():,}' if pagina else 'Sin fichas para este filtro',
             )
             boton_anterior.configure(
                 state='normal' if inicio_pagina > 0 else 'disabled',
             )
             boton_siguiente.configure(
-                state='normal' if fin < lote.correctos else 'disabled',
+                state='normal' if fin < total_visible() else 'disabled',
             )
+            if not pagina:
+                registro_seleccionado[0] = None
+                boton_editar.state(['disabled'])
+                boton_observaciones.state(['disabled'])
+                lbl_registro.configure(text='Sin fichas para este filtro.')
+                lbl_aviso_registro.configure(text='')
+                lbl_estado_ejemplares.configure(text='')
+                for tabla in (tabla_campos, tabla_ejemplares):
+                    tabla.delete(*tabla.get_children())
+                for texto in (texto_xml, texto_issues):
+                    texto.configure(state='normal')
+                    texto.delete('1.0', 'end')
+                    texto.configure(state='disabled')
+                vistas_detalle.tab(tab_issues, text='Incidencias')
+                return True
             clave = str(seleccionar)
             if not lista_registros.exists(clave):
                 clave = str(registros_actuales[0]['id_ficha_acceso'])
@@ -2992,7 +2981,7 @@ class PanelLotes(ttk.Frame):
                         return
                     indice += direccion
                 pagina = inicio_pagina + direccion * tamano_pagina
-                if 0 <= pagina < lote.correctos and cargar_pagina(pagina):
+                if 0 <= pagina < total_visible() and cargar_pagina(pagina):
                     busqueda_pendiente = ventana.after(1, buscar, 0 if direccion > 0 else len(registros_actuales) - 1)
                 else:
                     messagebox.showinfo('Revisión de incidencias', 'Llegaste al final de la búsqueda.', parent=ventana)
@@ -3022,6 +3011,15 @@ class PanelLotes(ttk.Frame):
                     elif posicion is None:
                         messagebox.showinfo('Ir a ficha', f'La ficha {ficha} no figura entre las convertidas de este lote.', parent=ventana)
                     else:
+                        if filtro_activo and indice_estados is not None:
+                            coincidencia = next((i for i, (fid, _) in enumerate(indice_estados[filtro_activo]) if fid == ficha), None)
+                            if coincidencia is None:
+                                if not messagebox.askyesno('Ir a ficha', 'La ficha queda fuera del filtro. ¿Mostrar todas las fichas?', parent=ventana):
+                                    return
+                                selector_estado.current(0)
+                                aplicar_filtro()
+                            else:
+                                posicion = coincidencia
                         cargar_pagina(posicion // tamano_pagina * tamano_pagina, seleccionar=ficha)
 
                 def consultar():
@@ -3066,7 +3064,7 @@ class PanelLotes(ttk.Frame):
         self._navegacion_panel.grid_remove()
         self._mostrar_pagina_historial('revision')
         cargar_pagina(0, inicial=registros)
-        ventana.after_idle(lista_registros.focus_set)
+        foco_pendiente = ventana.after_idle(lista_registros.focus_set)
 
     def _detener(self):
         lote = self.lote_actual()
@@ -3092,13 +3090,17 @@ class PanelLotes(ttk.Frame):
         lote = self.lote_actual()
         if not lote or not self.politica(lote, self.demo.get())['resumen']:
             return
-        demostracion = self.demo.get()
+        self._guardar_informe(lote, self.demo.get(), pdf=bool(lote.revision_confirmada_en))
+
+    def _guardar_informe(self, lote, demostracion, *, informe=None, pdf=False):
+        extension = '.pdf' if pdf else '.html'
+        formatos = [('Informe institucional PDF', '*.pdf'), ('Informe institucional HTML', '*.html')]
         ruta = filedialog.asksaveasfilename(
-            parent=self, title='Guardar reporte del lote',
-            initialfile=f'{"EJEMPLO_" if demostracion else "Informe_"}{lote.id}.html',
-            defaultextension='.html',
+            parent=self, title='Guardar informe de revisión' if pdf else 'Guardar reporte del lote',
+            initialfile=f'{"EJEMPLO_" if demostracion else "Informe_"}{lote.id}{extension}',
+            defaultextension=extension,
             filetypes=[
-                ('Informe institucional HTML', '*.html'),
+                *(formatos if pdf else reversed(formatos)),
                 ('Detalle por ficha CSV', '*.csv'),
                 ('Resumen JSON', '*.json'),
             ],
@@ -3108,8 +3110,13 @@ class PanelLotes(ttk.Frame):
 
         def guardar():
             try:
-                detalle = lote if demostracion else self.obtener(lote.id)
-                escribir_reporte_lote(ruta, detalle, demostracion)
+                if informe:
+                    detalle, revision = informe
+                elif not demostracion and self.obtener_informe:
+                    detalle, revision = self.obtener_informe(lote.id)
+                else:
+                    detalle, revision = (lote if demostracion else self.obtener(lote.id)), None
+                escribir_reporte_lote(ruta, detalle, demostracion, revision)
                 self.publicar(messagebox.showinfo, 'Reporte guardado', 'Se guardó el reporte del lote.')
             except Exception as exc:
                 self.publicar(messagebox.showerror, 'No se pudo guardar el reporte', mensaje_error(exc, 'No se pudo guardar el reporte. Elige una carpeta donde puedas guardar archivos y comprueba el espacio disponible.'))

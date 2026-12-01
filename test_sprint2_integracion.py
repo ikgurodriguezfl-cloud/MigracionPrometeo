@@ -961,7 +961,12 @@ class InterfazSprint2Tests(unittest.TestCase):
             raiz = tk.Tk(); raiz.withdraw()
             app = None
             try:
-                app = MigracionApp(raiz, HistorialLotes(Path(carpeta) / 'lotes.json'))
+                auth = AuthenticationService(Path(carpeta) / 'auth.db')
+                auth.create_user('admin', 'prueba', 'Administracion')
+                token = auth.authenticate('admin', 'prueba')
+                clave = auth.guardar_coleccion(token, '17')
+                auth.asignar_coleccion(token, 'admin', clave)
+                app = MigracionApp(raiz, HistorialLotes(Path(carpeta) / 'lotes.json'), auth, token)
                 fuente = Path(carpeta) / 'copia.mdb'; fuente.write_bytes(b'copia de prueba')
                 app.var_access_path.set(str(fuente))
                 app._validacion_access = app._firma_access(str(fuente))

@@ -442,8 +442,8 @@ class LotesTests(unittest.TestCase):
 
         self.assertEqual(registros[0]['ejemplares'], [])
         self.assertEqual(registros[1]['ejemplares'][0]['num_adqui'], 'BAR-15')
-        self.assertEqual(cursor.execute.call_args_list[0].args[1], (12, 15))
-        self.assertEqual(cursor.execute.call_args_list[1].args[1], (12, 15))
+        self.assertEqual(cursor.execute.call_args_list[0].args[1], ('', 12, 15))
+        self.assertEqual(cursor.execute.call_args_list[1].args[1], ('', 12, 15))
         self.assertIn(
             'JOIN registros_marc r ON r.id = e.id_registro_marc',
             cursor.execute.call_args_list[1].args[0],
@@ -583,7 +583,7 @@ class LotesTests(unittest.TestCase):
         self.assertEqual(resultado, 42)
         consultas = [llamada.args[0] for llamada in cursor.execute.call_args_list]
         self.assertIn(
-            'SELECT id FROM registros_marc WHERE id_ficha_acceso = %s FOR UPDATE',
+            'SELECT id FROM registros_marc WHERE id_ficha_acceso = %s AND coleccion_id = %s FOR UPDATE',
             consultas,
         )
         self.assertTrue(any('UPDATE registros_marc SET id_control' in consulta for consulta in consultas))
