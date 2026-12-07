@@ -18,36 +18,40 @@ PRIMARIO_ACTIVO = '#4a0822'
 PRIMARIO_SUAVE = '#f3e8ec'
 
 # Fondo y superficies
-FONDO = '#f7f5f2'
+FONDO = '#f5f6f8'
 SUPERFICIE = '#ffffff'
-SUPERFICIE_ALT = '#f1eeec'
-BORDE = '#e8e2de'
+SUPERFICIE_ALT = '#eef1f5'
+BORDE = '#dfe4eb'
 BORDE_ENFOQUE = '#6d0c2e'
 
 # Texto
-TEXTO = '#302a31'
-TEXTO_SECUNDARIO = '#777078'
-TEXTO_MUTADO = '#a89ea3'
+TEXTO = '#252a34'
+TEXTO_SECUNDARIO = '#626b78'
+TEXTO_MUTADO = '#8992a0'
 TEXTO_INVERSO = '#ffffff'
 
 # Estados semanticos
-EXITO = '#367963'
-EXITO_SUAVE = '#e8f2ed'
-ADVERTENCIA = '#a36d23'
-ADVERTENCIA_SUAVE = '#f7eada'
-ERROR = '#956c42'
-ERROR_SUAVE = '#f5edea'
-INFO = '#477bbb'
-INFO_SUAVE = '#eef2f8'
+EXITO = '#287a55'
+EXITO_SUAVE = '#e9f5ee'
+ADVERTENCIA = '#946200'
+ADVERTENCIA_SUAVE = '#fff3d6'
+ERROR = '#b42318'
+ERROR_SUAVE = '#fef0ee'
+ERROR_HOVER = '#951b13'
+ERROR_ACTIVO = '#7f1d1d'
+BOTON_DESHABILITADO = '#e6e9ef'
+BOTON_TEXTO_DESHABILITADO = '#667085'
+INFO = '#2563a6'
+INFO_SUAVE = '#edf4ff'
 
 # Shell tipo aplicacion web.
-NOCHE = '#171d2d'
-NOCHE_ALT = '#222a3d'
-NOCHE_BORDE = '#30394f'
-BARRA_LATERAL = '#39232f'
-BARRA_LATERAL_HOVER = '#503443'
-BARRA_LATERAL_ACTIVA = '#654052'
-BARRA_LATERAL_MUTADO = '#c5b7bf'
+NOCHE = '#172033'
+NOCHE_ALT = '#222e46'
+NOCHE_BORDE = '#34415a'
+BARRA_LATERAL = '#202b40'
+BARRA_LATERAL_HOVER = '#2d3b55'
+BARRA_LATERAL_ACTIVA = '#3f4e69'
+BARRA_LATERAL_MUTADO = '#c2cada'
 TARJETA_METRICA = ('#27334a', '#762040', '#17666a', '#51477e')
 ACENTO_TEAL = '#26a69a'
 
@@ -58,17 +62,17 @@ ACENTO_TEAL = '#26a69a'
 FUENTE = 'Segoe UI'
 FUENTE_MONO = 'Consolas'
 
-TAM_TITULO_PAGINA = 20
+TAM_TITULO_PAGINA = 22
 TAM_SUBTITULO_PAGINA = 11
-TAM_TARJETA_TITULO = 13
-TAM_CAMPO_ETIQUETA = 9
-TAM_CAMPO_ENTRADA = 10
+TAM_TARJETA_TITULO = 14
+TAM_CAMPO_ETIQUETA = 10
+TAM_CAMPO_ENTRADA = 11
 TAM_CUERPO = 10
 TAM_BOTON = 10
-TAM_TABLA_ENCABEZADO = 9
-TAM_TABLA_CUERPO = 9
-TAM_METRICA_VALOR = 16
-TAM_METRICA_ETIQUETA = 9
+TAM_TABLA_ENCABEZADO = 10
+TAM_TABLA_CUERPO = 10
+TAM_METRICA_VALOR = 18
+TAM_METRICA_ETIQUETA = 10
 
 
 # ---------------------------------------------------------------------------
@@ -132,32 +136,57 @@ def instalar_estilos(raiz: tk.Tk) -> ttk.Style:
     # Entradas
     estilo.configure('TEntry', fieldbackground=SUPERFICIE, foreground=TEXTO,
                      bordercolor=BORDE, lightcolor=BORDE_ENFOQUE, darkcolor=BORDE_ENFOQUE,
-                     padding=(8, 7), font=(FUENTE, TAM_CAMPO_ENTRADA))
+                     padding=(10, 9), font=(FUENTE, TAM_CAMPO_ENTRADA))
     estilo.map('TEntry', bordercolor=[('focus', BORDE_ENFOQUE), ('!focus', BORDE)])
 
+    estilo.configure('TCombobox', fieldbackground=SUPERFICIE, foreground=TEXTO,
+                     background=SUPERFICIE, bordercolor=BORDE,
+                     lightcolor=BORDE_ENFOQUE, darkcolor=BORDE,
+                     arrowcolor=TEXTO_SECUNDARIO, padding=(10, 8),
+                     font=(FUENTE, TAM_CAMPO_ENTRADA))
+    estilo.map('TCombobox',
+               fieldbackground=[('readonly', SUPERFICIE), ('disabled', SUPERFICIE_ALT)],
+               foreground=[('readonly', TEXTO), ('disabled', TEXTO_MUTADO)],
+               bordercolor=[('focus', BORDE_ENFOQUE), ('!focus', BORDE)])
+
+    estilo.configure('TScrollbar', background=SUPERFICIE_ALT,
+                     troughcolor=FONDO, bordercolor=FONDO,
+                     arrowcolor=TEXTO_SECUNDARIO, gripcount=0, width=12)
+    estilo.map('TScrollbar',
+               background=[('active', BORDE), ('pressed', BORDE_ENFOQUE)])
+
     # Botones
-    estilo.configure('TButton', font=(FUENTE, TAM_BOTON, 'bold'), padding=(12, 8),
-                     background=SUPERFICIE_ALT, foreground=TEXTO, bordercolor=BORDE)
+    estilo.configure('TButton', font=(FUENTE, TAM_BOTON, 'bold'), padding=(14, 9),
+                     background=SUPERFICIE_ALT, foreground=TEXTO,
+                     bordercolor=BORDE, borderwidth=1, focusthickness=2,
+                     focuscolor=PRIMARIO)
     estilo.map('TButton',
-               background=[('active', SUPERFICIE), ('disabled', SUPERFICIE_ALT)],
-               foreground=[('disabled', TEXTO_MUTADO)])
+               background=[('pressed', BORDE), ('active', SUPERFICIE),
+                           ('disabled', BOTON_DESHABILITADO)],
+               foreground=[('disabled', BOTON_TEXTO_DESHABILITADO)])
 
     estilo.configure('Primary.TButton', background=PRIMARIO, foreground=TEXTO_INVERSO,
-                     bordercolor=PRIMARIO)
+                     bordercolor=PRIMARIO, borderwidth=1, padding=(16, 10),
+                     focusthickness=2, focuscolor=PRIMARIO_HOVER)
     estilo.map('Primary.TButton',
                background=[('active', PRIMARIO_HOVER), ('pressed', PRIMARIO_ACTIVO),
-                           ('disabled', '#c8b7bd')],
-               foreground=[('disabled', TEXTO_MUTADO)])
+                           ('disabled', '#d8c8ce')],
+               foreground=[('disabled', '#76656b')])
 
     estilo.configure('Secondary.TButton', background=PRIMARIO_SUAVE, foreground=PRIMARIO,
-                     bordercolor=BORDE)
+                     bordercolor='#e7d4dc', borderwidth=1, padding=(14, 9),
+                     focusthickness=2, focuscolor=PRIMARIO)
     estilo.map('Secondary.TButton',
-               background=[('active', PRIMARIO), ('pressed', PRIMARIO_ACTIVO)],
-               foreground=[('active', TEXTO_INVERSO), ('pressed', TEXTO_INVERSO)])
+               background=[('active', '#ead7de'), ('pressed', '#e1c5cf'),
+                           ('disabled', BOTON_DESHABILITADO)],
+               foreground=[('active', PRIMARIO), ('pressed', PRIMARIO)])
 
     estilo.configure('Quiet.TButton', background=FONDO, foreground=TEXTO_SECUNDARIO,
-                     borderwidth=0, padding=(8, 6))
-    estilo.map('Quiet.TButton', foreground=[('active', PRIMARIO)])
+                     borderwidth=0, padding=(10, 7), focusthickness=2,
+                     focuscolor=PRIMARIO)
+    estilo.map('Quiet.TButton',
+               background=[('active', SUPERFICIE_ALT), ('pressed', BORDE)],
+               foreground=[('active', PRIMARIO), ('pressed', PRIMARIO_ACTIVO)])
 
     estilo.configure('Nav.TButton', background=BARRA_LATERAL, foreground='#d2d7e2',
                      borderwidth=0, anchor='w', padding=(14, 11),
@@ -176,9 +205,10 @@ def instalar_estilos(raiz: tk.Tk) -> ttk.Style:
                foreground=[('disabled', '#8992a6')])
 
     estilo.configure('Peligro.TButton', background=ERROR, foreground=TEXTO_INVERSO,
-                     bordercolor=ERROR)
+                     bordercolor=ERROR, borderwidth=1, padding=(14, 9),
+                     focusthickness=2, focuscolor=ERROR_HOVER)
     estilo.map('Peligro.TButton',
-               background=[('active', '#b55a3c'), ('pressed', '#8c5338')],
+               background=[('active', ERROR_HOVER), ('pressed', ERROR_ACTIVO)],
                foreground=[('disabled', TEXTO_MUTADO)])
 
     # Separadores
@@ -208,11 +238,11 @@ def instalar_estilos(raiz: tk.Tk) -> ttk.Style:
 
     # Treeview (tablas)
     estilo.configure('Lotes.Treeview', background=SUPERFICIE, fieldbackground=SUPERFICIE,
-                     foreground=TEXTO, rowheight=34, font=(FUENTE, TAM_TABLA_CUERPO),
+                     foreground=TEXTO, rowheight=36, font=(FUENTE, TAM_TABLA_CUERPO),
                      bordercolor=BORDE, lightcolor=BORDE, darkcolor=BORDE)
     estilo.configure('Lotes.Treeview.Heading', background=SUPERFICIE_ALT,
                      foreground=TEXTO_SECUNDARIO, font=(FUENTE, TAM_TABLA_ENCABEZADO, 'bold'),
-                     padding=(8, 9))
+                     padding=(10, 10))
     estilo.map('Lotes.Treeview',
                background=[('selected', PRIMARIO_SUAVE)],
                foreground=[('selected', PRIMARIO)])
@@ -262,6 +292,10 @@ def instalar_color_personalizado(estilo: ttk.Style, colores=None):
         estilo.configure(nombre, fieldbackground=superficie, foreground=texto_superficie,
                          background=superficie)
     estilo.configure('TCheckbutton', background=fondo, foreground=texto_fondo)
+    estilo.configure('TScrollbar', background=boton, troughcolor=fondo,
+                     bordercolor=fondo, arrowcolor=texto_superficie)
+    estilo.map('TScrollbar',
+               background=[('active', primario), ('pressed', primario)])
     estilo.configure('TLabelframe', background=superficie)
     estilo.configure('TNotebook', background=fondo)
     estilo.configure('TNotebook.Tab', background=superficie, foreground=texto_superficie)
@@ -273,7 +307,7 @@ def instalar_color_personalizado(estilo: ttk.Style, colores=None):
                background=[('selected', superficie), ('active', superficie)],
                foreground=[('selected', primario), ('active', primario)])
     estilo.configure('TButton', background=boton, foreground=contraste(boton),
-                     bordercolor=boton)
+                     bordercolor=boton, borderwidth=1)
     estilo.map('TButton', background=[('active', primario), ('pressed', primario),
                                       ('disabled', boton)],
                foreground=[('active', contraste(primario)), ('pressed', contraste(primario)),
@@ -284,6 +318,12 @@ def instalar_color_personalizado(estilo: ttk.Style, colores=None):
     estilo.configure('HeroQuiet.TButton', background=boton, foreground=contraste(boton))
     estilo.map('HeroQuiet.TButton', background=[('active', primario), ('pressed', primario)],
                foreground=[('active', contraste(primario)), ('pressed', contraste(primario))])
+    estilo.configure('HeaderQuiet.TButton', background=lateral,
+                     foreground=contraste(lateral), borderwidth=0)
+    estilo.map('HeaderQuiet.TButton',
+               background=[('active', primario), ('pressed', primario)],
+               foreground=[('active', contraste(primario)),
+                           ('pressed', contraste(primario))])
     estilo.configure('Secondary.TButton', background=boton, foreground=contraste(boton),
                      bordercolor=boton)
     estilo.map('Secondary.TButton', background=[('active', primario), ('pressed', primario)],
@@ -327,6 +367,27 @@ def tarjeta(parent, padding=(ESPACIO_M, ESPACIO_M), **kwargs):
     """Devuelve un Frame con estilo de tarjeta."""
     frame = ttk.Frame(parent, style='Tarjeta.TFrame', padding=padding, **kwargs)
     return frame
+
+
+def estilizar_texto(widget, monoespaciado=False):
+    """Aplica el estilo compartido a los campos de texto multilínea."""
+    fuente = FUENTE_MONO if monoespaciado else FUENTE
+    widget.configure(
+        background=SUPERFICIE,
+        foreground=TEXTO,
+        insertbackground=PRIMARIO,
+        selectbackground=PRIMARIO_SUAVE,
+        selectforeground=TEXTO,
+        font=(fuente, TAM_CUERPO),
+        relief='flat',
+        borderwidth=0,
+        padx=ESPACIO_M,
+        pady=ESPACIO_S,
+        highlightthickness=1,
+        highlightbackground=BORDE,
+        highlightcolor=BORDE_ENFOQUE,
+    )
+    return widget
 
 
 def crear_icono(parent, nombre, color=TEXTO_SECUNDARIO, size=20, fondo=None):

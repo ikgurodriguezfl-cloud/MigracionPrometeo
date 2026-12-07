@@ -30,13 +30,16 @@ from ui_kit import (
     BARRA_LATERAL, BARRA_LATERAL_HOVER, BARRA_LATERAL_ACTIVA, BARRA_LATERAL_MUTADO,
     NOCHE, NOCHE_ALT, NOCHE_BORDE,
     BORDE, BORDE_ENFOQUE, EXITO, EXITO_SUAVE, ADVERTENCIA, ADVERTENCIA_SUAVE,
-    ERROR, ERROR_SUAVE, INFO, INFO_SUAVE,
+    ERROR, ERROR_SUAVE, ERROR_HOVER, ERROR_ACTIVO,
+    BOTON_DESHABILITADO, BOTON_TEXTO_DESHABILITADO,
+    INFO, INFO_SUAVE,
     FUENTE, FUENTE_MONO,
     TAM_TITULO_PAGINA, TAM_SUBTITULO_PAGINA, TAM_TARJETA_TITULO,
     TAM_CAMPO_ETIQUETA, TAM_CAMPO_ENTRADA, TAM_CUERPO, TAM_BOTON,
     TAM_TABLA_ENCABEZADO, TAM_TABLA_CUERPO, TAM_METRICA_VALOR, TAM_METRICA_ETIQUETA,
     ESPACIO_XS, ESPACIO_S, ESPACIO_M, ESPACIO_L, ESPACIO_XL,
     instalar_estilos, tarjeta, seccion_tarjeta, campo_formulario,
+    estilizar_texto,
     instalar_color_personalizado,
     encabezado_pagina, boton_accion, badge_estado, mensaje_estado, separador,
     animar_valor, crear_icono, colorear_icono,
@@ -204,7 +207,7 @@ class MigracionApp:
         ).pack(side='left', padx=(0, ESPACIO_M))
         ttk.Button(
             cuenta, text='↪  Salir', command=self._cerrar_sesion,
-            style='Quiet.TButton',
+            style='HeaderQuiet.TButton',
         ).pack(side='left')
 
         self.nav_container = tk.Frame(
@@ -399,6 +402,12 @@ class MigracionApp:
                          foreground=TEXTO_INVERSO, borderwidth=0, padding=(8, 6))
         estilo.map('HeroQuiet.TButton',
                    background=[('active', NOCHE_BORDE), ('pressed', NOCHE)])
+        estilo.configure('HeaderQuiet.TButton', background=NOCHE,
+                         foreground=TEXTO_INVERSO, borderwidth=0,
+                         padding=(10, 7), font=(FUENTE, TAM_BOTON, 'bold'),
+                         focusthickness=2, focuscolor=PRIMARIO_HOVER)
+        estilo.map('HeaderQuiet.TButton',
+                   background=[('active', NOCHE_ALT), ('pressed', NOCHE_BORDE)])
         estilo.configure('Field.TLabel', background=SUPERFICIE, foreground=TEXTO_SECUNDARIO,
                          font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'))
         estilo.configure('AppTitle.TLabel', background=FONDO, foreground=TEXTO,
@@ -409,31 +418,41 @@ class MigracionApp:
                          font=(FUENTE, TAM_SUBTITULO_PAGINA))
         estilo.configure('TEntry', fieldbackground=SUPERFICIE, foreground=TEXTO,
                          bordercolor=BORDE, lightcolor=BORDE_ENFOQUE, darkcolor=BORDE_ENFOQUE,
-                         padding=(9, 7), font=(FUENTE, TAM_CAMPO_ENTRADA))
+                         padding=(10, 9), font=(FUENTE, TAM_CAMPO_ENTRADA))
         estilo.map('TEntry', bordercolor=[('focus', BORDE_ENFOQUE), ('!focus', BORDE)])
-        estilo.configure('TButton', font=(FUENTE, TAM_BOTON, 'bold'), padding=(10, 7),
-                         background=SUPERFICIE_ALT, foreground=TEXTO, borderwidth=0)
+        estilo.configure('TButton', font=(FUENTE, TAM_BOTON, 'bold'), padding=(14, 9),
+                         background=SUPERFICIE_ALT, foreground=TEXTO,
+                         bordercolor=BORDE, borderwidth=1,
+                         focusthickness=2, focuscolor=PRIMARIO)
         estilo.map('TButton',
-                   background=[('active', SUPERFICIE), ('disabled', '#f1eeec')],
-                   foreground=[('disabled', TEXTO_MUTADO)])
+                   background=[('pressed', BORDE), ('active', SUPERFICIE),
+                               ('disabled', BOTON_DESHABILITADO)],
+                   foreground=[('disabled', BOTON_TEXTO_DESHABILITADO)])
         estilo.configure('Primary.TButton', background=PRIMARIO, foreground=TEXTO_INVERSO,
-                         borderwidth=0)
+                         borderwidth=1, padding=(16, 10),
+                         focusthickness=2, focuscolor=PRIMARIO_HOVER)
         estilo.map('Primary.TButton',
                    background=[('active', PRIMARIO_HOVER), ('pressed', PRIMARIO_ACTIVO),
-                               ('disabled', PRIMARIO_SUAVE)],
-                   foreground=[('disabled', TEXTO_MUTADO)])
+                               ('disabled', '#d8c8ce')],
+                   foreground=[('disabled', '#76656b')])
         estilo.configure('Secondary.TButton', background=PRIMARIO_SUAVE, foreground=PRIMARIO,
-                         borderwidth=0)
+                         bordercolor='#e7d4dc', borderwidth=1, padding=(14, 9),
+                         focusthickness=2, focuscolor=PRIMARIO)
         estilo.map('Secondary.TButton',
-                   background=[('active', SUPERFICIE_ALT), ('pressed', PRIMARIO_SUAVE)],
+                   background=[('active', '#ead7de'), ('pressed', '#e1c5cf'),
+                               ('disabled', BOTON_DESHABILITADO)],
                    foreground=[('active', PRIMARIO), ('pressed', PRIMARIO)])
         estilo.configure('Quiet.TButton', background=FONDO, foreground=TEXTO_SECUNDARIO,
-                         borderwidth=0, padding=(8, 6))
-        estilo.map('Quiet.TButton', foreground=[('active', PRIMARIO)])
+                         borderwidth=0, padding=(10, 7),
+                         focusthickness=2, focuscolor=PRIMARIO)
+        estilo.map('Quiet.TButton',
+                   background=[('active', SUPERFICIE_ALT), ('pressed', BORDE)],
+                   foreground=[('active', PRIMARIO), ('pressed', PRIMARIO_ACTIVO)])
         estilo.configure('Peligro.TButton', background=ERROR, foreground=TEXTO_INVERSO,
-                         bordercolor=ERROR)
+                         bordercolor=ERROR, borderwidth=1, padding=(14, 9),
+                         focusthickness=2, focuscolor=ERROR_HOVER)
         estilo.map('Peligro.TButton',
-                   background=[('active', '#b55a3c'), ('pressed', '#8c5338')],
+                   background=[('active', ERROR_HOVER), ('pressed', ERROR_ACTIVO)],
                    foreground=[('disabled', TEXTO_MUTADO)])
         estilo.configure('TSeparator', background=BORDE)
         estilo.configure('Horizontal.TProgressbar', troughcolor=BORDE, background=PRIMARIO,
@@ -446,23 +465,23 @@ class MigracionApp:
                          font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'))
         estilo.configure('TNotebook', background=FONDO, borderwidth=0)
         estilo.configure('TNotebook.Tab', background=SUPERFICIE_ALT, foreground=TEXTO_SECUNDARIO,
-                         font=(FUENTE, TAM_BOTON, 'bold'), padding=(12, 7), borderwidth=0)
+                         font=(FUENTE, TAM_BOTON, 'bold'), padding=(16, 10), borderwidth=0)
         estilo.map('TNotebook.Tab',
                    background=[('selected', SUPERFICIE), ('active', SUPERFICIE)],
                    foreground=[('selected', TEXTO), ('active', TEXTO)])
         estilo.configure('Lotes.Treeview', background=SUPERFICIE, fieldbackground=SUPERFICIE,
-                         foreground=TEXTO, rowheight=32, font=(FUENTE, TAM_TABLA_CUERPO),
+                         foreground=TEXTO, rowheight=36, font=(FUENTE, TAM_TABLA_CUERPO),
                          bordercolor=BORDE, lightcolor=BORDE, darkcolor=BORDE)
         estilo.configure('Lotes.Treeview.Heading', background=SUPERFICIE_ALT,
                          foreground=TEXTO_SECUNDARIO, font=(FUENTE, TAM_TABLA_ENCABEZADO, 'bold'),
-                         padding=(10, 7), borderwidth=0)
+                         padding=(10, 10), borderwidth=0)
         estilo.map('Lotes.Treeview',
                    background=[('selected', PRIMARIO_SUAVE)],
                    foreground=[('selected', PRIMARIO)])
         estilo.configure('Lotes.Horizontal.TProgressbar', background=PRIMARIO,
                          troughcolor=BORDE, thickness=8)
         estilo.configure('Estado.TLabel', background=SUPERFICIE, foreground=PRIMARIO,
-                         font=(FUENTE, 9, 'bold'))
+                         font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'))
         # COLORES se conserva por compatibilidad con el resto de la clase.
         self.COLORES = {
             'fondo': FONDO,
@@ -833,11 +852,8 @@ class MigracionApp:
         txt_frame.pack(fill='both', expand=True)
         self.txt_mapeo = tk.Text(
             txt_frame, width=42, height=8, wrap='none',
-            font=(FUENTE_MONO, 10), bg='#fbfaf9', fg=TEXTO,
-            insertbackground=PRIMARIO, relief='flat',
-            padx=10, pady=ESPACIO_M, highlightthickness=1,
-            highlightbackground=BORDE,
         )
+        estilizar_texto(self.txt_mapeo, monoespaciado=True)
         self.txt_mapeo.pack(side='left', fill='both', expand=True)
         scroll = ttk.Scrollbar(txt_frame, command=self.txt_mapeo.yview)
         scroll.pack(side='right', fill='y')
@@ -859,11 +875,8 @@ class MigracionApp:
         status_frame.pack(fill='both', expand=True)
         self.txt_status = tk.Text(
             status_frame, width=42, height=8, wrap='none',
-            font=(FUENTE_MONO, 10), bg='#fbfaf9', fg=TEXTO,
-            insertbackground=PRIMARIO, relief='flat',
-            padx=10, pady=ESPACIO_M, highlightthickness=1,
-            highlightbackground=BORDE,
         )
+        estilizar_texto(self.txt_status, monoespaciado=True)
         self.txt_status.pack(side='left', fill='both', expand=True)
         scroll_status = ttk.Scrollbar(status_frame, command=self.txt_status.yview)
         scroll_status.pack(side='right', fill='y')
@@ -963,10 +976,8 @@ class MigracionApp:
         contenedor.rowconfigure(0, weight=1)
         self.txt_log = tk.Text(
             contenedor, wrap='word', width=100, height=25,
-            font=(FUENTE_MONO, 9), bg='#fbfaf9', fg=TEXTO,
-            insertbackground=PRIMARIO, relief='flat',
-            padx=12, pady=ESPACIO_M,
         )
+        estilizar_texto(self.txt_log, monoespaciado=True)
         self.txt_log.grid(row=0, column=0, sticky='nsew')
         scroll_log = ttk.Scrollbar(contenedor, command=self.txt_log.yview)
         scroll_log.grid(row=0, column=1, sticky='ns')

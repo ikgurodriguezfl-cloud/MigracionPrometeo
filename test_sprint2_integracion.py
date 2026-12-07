@@ -684,7 +684,8 @@ class InterfazSprint2Tests(unittest.TestCase):
                     list(panel._vistas_contenido),
                     ['resumen', 'historial', 'analisis'],
                 )
-                self.assertEqual(panel._vista_actual, 'historial')
+                self.assertEqual(panel._vista_actual, 'resumen')
+                self.assertIn('Nueva migración', panel.lbl_lectura_rapida.cget('text'))
                 self.assertEqual(panel._historial_pagina_actual, 'lista')
                 self.assertEqual(
                     panel.btn_revisar.cget('text'),

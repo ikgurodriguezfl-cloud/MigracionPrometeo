@@ -32,6 +32,7 @@ from ui_kit import (
     TAM_TABLA_ENCABEZADO, TAM_TABLA_CUERPO, TAM_METRICA_VALOR, TAM_METRICA_ETIQUETA,
     ESPACIO_XS, ESPACIO_S, ESPACIO_M, ESPACIO_L, ESPACIO_XL,
     instalar_estilos, tarjeta, seccion_tarjeta, encabezado_pagina, badge_estado,
+    estilizar_texto,
     separador, animar_valor, crear_icono, colorear_icono,
     COLORES_ESTADO_LOTE,
 )
@@ -533,6 +534,9 @@ class PanelLotes(ttk.Frame):
         estilo.configure('Tarjeta.TFrame', background=SUPERFICIE)
         estilo.configure('Panel.TLabel', background=FONDO, foreground=TEXTO_SECUNDARIO,
                          font=(FUENTE, TAM_CAMPO_ETIQUETA))
+        estilo.configure('ResumenHint.TLabel', background=SUPERFICIE_ALT,
+                         foreground=TEXTO_SECUNDARIO, padding=(ESPACIO_M, ESPACIO_S),
+                         font=(FUENTE, TAM_CUERPO))
         estilo.configure(
             'DemoNotice.TLabel', background=ADVERTENCIA_SUAVE,
             foreground=ADVERTENCIA, padding=(ESPACIO_M, ESPACIO_S),
@@ -551,15 +555,15 @@ class PanelLotes(ttk.Frame):
         estilo.configure('CardMetric.TLabel', background=SUPERFICIE, foreground=PRIMARIO,
                          font=(FUENTE, 11, 'bold'))
         estilo.configure('Nombre.TLabel', background=SUPERFICIE, foreground=TEXTO,
-                         font=(FUENTE, 15, 'bold'))
+                         font=(FUENTE, TAM_TARJETA_TITULO + 2, 'bold'))
         estilo.configure('Numero.TLabel', background=SUPERFICIE, foreground=PRIMARIO,
                          font=(FUENTE, TAM_METRICA_VALOR, 'bold'))
-        estilo.configure('Lotes.Treeview', rowheight=26, font=(FUENTE, TAM_TABLA_CUERPO),
+        estilo.configure('Lotes.Treeview', rowheight=36, font=(FUENTE, TAM_TABLA_CUERPO),
                          background=SUPERFICIE, fieldbackground=SUPERFICIE, foreground=TEXTO,
                          bordercolor=BORDE, lightcolor=BORDE, darkcolor=BORDE)
         estilo.configure('Lotes.Treeview.Heading', background=SUPERFICIE_ALT,
                          foreground=TEXTO_SECUNDARIO,
-                         font=(FUENTE, TAM_TABLA_ENCABEZADO, 'bold'), padding=(10, 7))
+                         font=(FUENTE, TAM_TABLA_ENCABEZADO, 'bold'), padding=(10, 10))
         estilo.map('Lotes.Treeview', background=[('selected', PRIMARIO_SUAVE)],
                    foreground=[('selected', PRIMARIO)])
         estilo.configure('Revision.TNotebook', background=SUPERFICIE, borderwidth=0)
@@ -575,13 +579,16 @@ class PanelLotes(ttk.Frame):
         )
         estilo.configure(
             'RevisionAction.TButton', background=SUPERFICIE,
-            foreground=TEXTO, borderwidth=0, padding=(6, 5),
+            foreground=TEXTO, bordercolor=BORDE, borderwidth=1,
+            padding=(9, 7), focusthickness=2, focuscolor=PRIMARIO,
             font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'),
         )
         estilo.map(
             'RevisionAction.TButton',
-            background=[('active', PRIMARIO_SUAVE), ('disabled', SUPERFICIE)],
-            foreground=[('active', PRIMARIO), ('disabled', TEXTO_MUTADO)],
+            background=[('pressed', PRIMARIO_SUAVE), ('active', PRIMARIO_SUAVE),
+                        ('disabled', SUPERFICIE_ALT)],
+            foreground=[('active', PRIMARIO), ('pressed', PRIMARIO),
+                        ('disabled', TEXTO_MUTADO)],
         )
         estilo.configure('Lotes.Horizontal.TProgressbar', background=PRIMARIO,
                          troughcolor=BORDE, thickness=8)
@@ -685,7 +692,7 @@ class PanelLotes(ttk.Frame):
         })
         for vista in self._vistas_contenido.values():
             vista.grid(row=0, column=0, sticky='nsew')
-        self._mostrar_vista('historial')
+        self._mostrar_vista('resumen')
 
         # -------- Pestaña: Resumen --------
         self.resumen.columnconfigure(0, weight=1)
@@ -712,7 +719,7 @@ class PanelLotes(ttk.Frame):
             self.metricas[clave] = valor
 
         self.lbl_lectura_rapida = ttk.Label(
-            self.resumen, style='Panel.TLabel', wraplength=1400, justify='left',
+            self.resumen, style='ResumenHint.TLabel', wraplength=1400, justify='left',
         )
         self.lbl_lectura_rapida.grid(
             row=1, column=0, sticky='ew', pady=(0, ESPACIO_M),
@@ -951,12 +958,9 @@ class PanelLotes(ttk.Frame):
                 marco, text=titulo, style='Nombre.TLabel',
             ).grid(row=0, column=0, sticky='w', pady=(0, ESPACIO_M))
             texto = tk.Text(
-                marco, wrap='word', font=(FUENTE, TAM_CUERPO),
-                background=SUPERFICIE_ALT, foreground=TEXTO,
-                relief='flat', padx=ESPACIO_M, pady=ESPACIO_M,
-                highlightthickness=1, highlightbackground=BORDE,
-                state='disabled',
+                marco, wrap='word', state='disabled',
             )
+            estilizar_texto(texto)
             texto.grid(row=1, column=0, sticky='nsew')
             scroll_texto = ttk.Scrollbar(marco, command=texto.yview)
             scroll_texto.grid(row=1, column=1, sticky='ns')
@@ -1006,13 +1010,29 @@ class PanelLotes(ttk.Frame):
         acciones = ttk.Frame(panel_acciones, style='Tarjeta.TFrame')
         acciones.grid(row=2, column=0, sticky='ew')
         acciones.columnconfigure((0, 1), weight=1, uniform='acciones')
-        self.btn_iniciar = ttk.Button(acciones, text='Iniciar migración', command=self._iniciar)
-        self.btn_detener = ttk.Button(acciones, text='Detener migración', command=self._detener)
-        self.btn_reprocesar = ttk.Button(acciones, text='Reprocesar pendientes', command=self._reprocesar)
-        self.btn_exportar = ttk.Button(acciones, text='Exportar MARC21', command=self._exportar)
-        self.btn_revisar_detalle = ttk.Button(acciones, text='Revisar fichas', command=self._revisar)
+        self.btn_iniciar = ttk.Button(
+            acciones, text='Iniciar migración', command=self._iniciar,
+            style='Primary.TButton',
+        )
+        self.btn_detener = ttk.Button(
+            acciones, text='Detener migración', command=self._detener,
+            style='Peligro.TButton',
+        )
+        self.btn_reprocesar = ttk.Button(
+            acciones, text='Reprocesar pendientes', command=self._reprocesar,
+            style='Secondary.TButton',
+        )
+        self.btn_exportar = ttk.Button(
+            acciones, text='Exportar MARC21', command=self._exportar,
+            style='Secondary.TButton',
+        )
+        self.btn_revisar_detalle = ttk.Button(
+            acciones, text='Revisar fichas', command=self._revisar,
+            style='Secondary.TButton',
+        )
         self.btn_revisar_incidencias = ttk.Button(
-            self.detalle_incidencias, text='Revisar fichas del lote', command=self._revisar,
+            self.detalle_incidencias, text='Revisar fichas del lote',
+            command=self._revisar, style='Secondary.TButton',
         )
         self.btn_revisar_incidencias.grid(row=2, column=0, sticky='w', pady=ESPACIO_XS)
         self.aviso_destino_revision = ttk.Label(
@@ -1020,8 +1040,14 @@ class PanelLotes(ttk.Frame):
         )
         self.aviso_destino_revision.grid(row=3, column=0, sticky='w')
         self.aviso_destino_revision.grid_remove()
-        self.btn_incidencias = ttk.Button(acciones, text='Ver incidencias', command=self._incidencias)
-        self.btn_resumen = ttk.Button(acciones, text='Guardar reporte', command=self._resumen)
+        self.btn_incidencias = ttk.Button(
+            acciones, text='Ver incidencias', command=self._incidencias,
+            style='Secondary.TButton',
+        )
+        self.btn_resumen = ttk.Button(
+            acciones, text='Guardar reporte', command=self._resumen,
+            style='Secondary.TButton',
+        )
         for indice, boton in enumerate((
             self.btn_iniciar, self.btn_detener, self.btn_reprocesar, self.btn_exportar,
             self.btn_incidencias, self.btn_revisar_detalle,
@@ -1153,7 +1179,10 @@ class PanelLotes(ttk.Frame):
         correctos = resumen['fichas_correctas']
         tasa = f'{correctos / procesados * 100:.1f} %' if procesados else 'Sin ejecuciones'
         if not self.lotes:
-            return 'Aún no hay migraciones registradas. Inicia una nueva migración para ver aquí el estado general.'
+            return (
+                'Todavía no hay migraciones. Selecciona «Nueva migración» para '
+                'validar tus conexiones y comenzar.'
+            )
         return (
             f'{activos} migraciones activas · {pendientes:,} fichas pendientes · '
             f'{errores:,} fichas con error · {incidencias:,} incidencias registradas · '
@@ -1210,7 +1239,8 @@ class PanelLotes(ttk.Frame):
         alto = max(self.grafico.winfo_height(), 1)
         if not etiquetas:
             self.grafico.create_text(
-                ancho / 2, alto / 2, text='No hay datos para mostrar.',
+                ancho / 2, alto / 2,
+                text='Completa una migración para consultar sus resultados.',
                 fill=color_texto, font=('Segoe UI', 11), anchor='center',
             )
             return
@@ -1326,12 +1356,22 @@ class PanelLotes(ttk.Frame):
                 self.tabla.selection_set(self.seleccionado)
         if self.seleccionado != seleccion_anterior:
             self._pintar_detalle()
-        self.sin_lotes.config(
-            text=('Aún no hay lotes. Ve a «1 Conexión» para validar tu archivo Access.'
-                  if not self.lotes else
-                  f'{len(visibles)} de {len(self.lotes)} lotes visibles. '
-                  'Selecciona uno y pulsa «Ver detalle»; también puedes hacer doble clic.')
-        )
+        if not self.lotes:
+            mensaje = (
+                'Aún no hay lotes. Selecciona «Nueva migración» para validar '
+                'el archivo Access y el destino MySQL.'
+            )
+        elif not visibles:
+            mensaje = (
+                'No hay lotes que coincidan con los filtros. Ajusta el estado, '
+                'el periodo o el texto de búsqueda.'
+            )
+        else:
+            mensaje = (
+                f'{len(visibles)} de {len(self.lotes)} lotes visibles. '
+                'Selecciona uno para consultar el detalle.'
+            )
+        self.sin_lotes.config(text=mensaje)
 
     def _seleccionar(self, _evento=None):
         seleccion = self.tabla.selection()
@@ -1632,7 +1672,8 @@ class PanelLotes(ttk.Frame):
         tab_issues = ttk.Frame(vistas_detalle, padding=8)
         tab_issues.columnconfigure(0, weight=1)
         tab_issues.rowconfigure(0, weight=1)
-        texto_issues = tk.Text(tab_issues, wrap='word', font=(FUENTE, TAM_CUERPO), padx=8, pady=8)
+        texto_issues = tk.Text(tab_issues, wrap='word')
+        estilizar_texto(texto_issues)
         texto_issues.grid(row=0, column=0, sticky='nsew')
         scroll_issues = ttk.Scrollbar(tab_issues, command=texto_issues.yview)
         scroll_issues.grid(row=0, column=1, sticky='ns')
@@ -1709,11 +1750,9 @@ class PanelLotes(ttk.Frame):
         tabla_ejemplares.configure(yscrollcommand=scroll_ejemplares.set)
 
         texto_xml = tk.Text(
-            marco_xml, wrap='none', font=('Consolas', 10),
-            background='#fbfaf9', foreground='#302a31',
-            insertbackground='#6d0c2e', relief='flat',
-            padx=10, pady=8,
+            marco_xml, wrap='none',
         )
+        estilizar_texto(texto_xml, monoespaciado=True)
         texto_xml.grid(row=0, column=0, sticky='nsew')
         texto_xml_y = ttk.Scrollbar(
             marco_xml, orient='vertical', command=texto_xml.yview,
@@ -1965,8 +2004,8 @@ class PanelLotes(ttk.Frame):
             ).grid(row=2, column=0, sticky='w', padx=12, pady=(0, 4))
             texto_observacion = tk.Text(
                 dialogo, height=4, wrap='word',
-                font=('Segoe UI', 10), relief='solid', bd=1,
             )
+            estilizar_texto(texto_observacion)
             texto_observacion.grid(
                 row=3, column=0, sticky='ew', padx=12,
             )
@@ -2115,10 +2154,8 @@ class PanelLotes(ttk.Frame):
             )
             contenido_editor = tk.Text(
                 formulario, height=3, wrap='word',
-                font=('Consolas', 10), background='#fbfaf9',
-                foreground='#302a31', insertbackground='#6d0c2e',
-                relief='solid', bd=1, padx=7, pady=5,
             )
+            estilizar_texto(contenido_editor, monoespaciado=True)
             contenido_editor.grid(
                 row=1, column=2, columnspan=2, sticky='ew',
                 padx=(12, 0), pady=(2, 0),

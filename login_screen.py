@@ -6,8 +6,9 @@ from auth import AuthenticationService
 
 from ui_kit import (
     FONDO, SUPERFICIE, TEXTO, TEXTO_SECUNDARIO, TEXTO_INVERSO,
-    BORDE, PRIMARIO, ERROR, ADVERTENCIA, NOCHE,
-    FUENTE, TAM_CUERPO, ESPACIO_XS, ESPACIO_S, ESPACIO_M, ESPACIO_L, ESPACIO_XL,
+    BORDE, BORDE_ENFOQUE, PRIMARIO, ERROR, ADVERTENCIA, NOCHE,
+    FUENTE, TAM_CUERPO, TAM_CAMPO_ENTRADA,
+    ESPACIO_XS, ESPACIO_S, ESPACIO_M, ESPACIO_L, ESPACIO_XL,
     instalar_estilos, crear_icono,
 )
 
@@ -63,7 +64,12 @@ class LoginScreen:
         )
         estilo.configure(
             'Login.TEntry', fieldbackground='#ffffff', foreground=LOGIN_TEXTO,
-            bordercolor=BORDE, focuscolor=PRIMARIO, padding=(9, 7),
+            bordercolor=BORDE, focuscolor=PRIMARIO,
+            padding=(11, 9), font=(FUENTE, TAM_CAMPO_ENTRADA),
+        )
+        estilo.map(
+            'Login.TEntry',
+            bordercolor=[('focus', BORDE_ENFOQUE), ('!focus', BORDE)],
         )
         estilo.configure(
             'Login.TCheckbutton', background=LOGIN_TARJETA, foreground=LOGIN_SECUNDARIO,
@@ -200,7 +206,7 @@ class LoginScreen:
             anchor='w', pady=(0, ESPACIO_XS),
         )
         entry = ttk.Entry(frame, show=show, style='Login.TEntry')
-        entry.pack(fill='x', ipady=3)
+        entry.pack(fill='x', ipady=4)
         return entry
 
     def _limpiar_formulario(self):
