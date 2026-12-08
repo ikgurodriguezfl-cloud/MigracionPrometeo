@@ -153,6 +153,7 @@ class LotesTests(unittest.TestCase):
         )
         self.assertFalse(acciones_lote(confirmado, destino_coincide=True)['confirmar_revision'])
         self.assertTrue(acciones_lote(confirmado, destino_coincide=True)['exportar'])
+        self.assertTrue(acciones_lote(confirmado)['resumen'])
         persistido = HistorialLotes(self.ruta).obtener(lote.id)
         self.assertEqual(persistido.revision_confirmada_por, 'revisora')
         self.assertEqual(persistido.revision_confirmada_en, '2025-01-02T03:04:05+00:00')
@@ -258,7 +259,7 @@ class LotesTests(unittest.TestCase):
             self.assertEqual(acciones['iniciar'], lote.estado == 'en_espera')
             self.assertFalse(acciones['exportar'])
             self.assertEqual(acciones['revision'], bool(lote.correctos))
-            self.assertEqual(acciones['resumen'], lote.estado in ('concluido', 'con_incidencias'))
+            self.assertFalse(acciones['resumen'])
             for bloqueos in ({'ocupado': True}, {'demostracion': True}):
                 acciones = acciones_lote(lote, fuente_validada=True, destino_coincide=True, **bloqueos)
                 self.assertFalse(acciones['iniciar']); self.assertFalse(acciones['exportar'])
@@ -442,8 +443,8 @@ class LotesTests(unittest.TestCase):
 
         self.assertEqual(registros[0]['ejemplares'], [])
         self.assertEqual(registros[1]['ejemplares'][0]['num_adqui'], 'BAR-15')
-        self.assertEqual(cursor.execute.call_args_list[0].args[1], (12, 15))
-        self.assertEqual(cursor.execute.call_args_list[1].args[1], (12, 15))
+        self.assertEqual(cursor.execute.call_args_list[0].args[1], ('', 12, 15))
+        self.assertEqual(cursor.execute.call_args_list[1].args[1], ('', 12, 15))
         self.assertIn(
             'JOIN registros_marc r ON r.id = e.id_registro_marc',
             cursor.execute.call_args_list[1].args[0],
@@ -583,7 +584,7 @@ class LotesTests(unittest.TestCase):
         self.assertEqual(resultado, 42)
         consultas = [llamada.args[0] for llamada in cursor.execute.call_args_list]
         self.assertIn(
-            'SELECT id FROM registros_marc WHERE id_ficha_acceso = %s FOR UPDATE',
+            'SELECT id FROM registros_marc WHERE id_ficha_acceso = %s AND coleccion_id = %s FOR UPDATE',
             consultas,
         )
         self.assertTrue(any('UPDATE registros_marc SET id_control' in consulta for consulta in consultas))
@@ -686,7 +687,7 @@ class LotesTests(unittest.TestCase):
         lote = self.historial.recibir('copia.mdb', 10)
         lote = self.historial.actualizar(lote.id, estado='concluido', etapa='finalizado', omitidos=10)
         self.assertFalse(acciones_lote(lote, destino_coincide=True)['exportar'])
-        self.assertTrue(acciones_lote(lote)['resumen'])
+        self.assertFalse(acciones_lote(lote)['resumen'])
 
     def test_lote_detenido_conserva_avance_y_no_permita_exportar(self):
         lote = self.historial.recibir('copia.mdb', 10)
@@ -694,7 +695,7 @@ class LotesTests(unittest.TestCase):
             correctos=2, omitidos=1, fichas_correctas=[1, 2], evento='Detenido por el usuario.')
         self.assertEqual((lote.procesados, lote.pendientes, lote.progreso), (3, 7, 30))
         politica = acciones_lote(lote, fuente_validada=True, destino_coincide=True)
-        self.assertTrue(politica['resumen'])
+        self.assertFalse(politica['resumen'])
         self.assertFalse(politica['iniciar'])
         self.assertFalse(politica['exportar'])
         recuperado = HistorialLotes(self.ruta).obtener(lote.id)

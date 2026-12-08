@@ -6,6 +6,14 @@ class AvisoUsuario(ValueError):
     """Un problema conocido con una explicación lista para mostrar al usuario."""
 
 
+def comprobar_propuestas_resueltas(pendientes):
+    if pendientes:
+        cantidad = ('Existe 1 propuesta de cambio pendiente' if pendientes == 1
+                    else f'Existen {pendientes:,} propuestas de cambio pendientes')
+        raise AvisoUsuario(f'No es posible confirmar la revisión. {cantidad}. '
+                           'Revisa y resuelve todas las propuestas antes de continuar.')
+
+
 def mensaje_error(error, alternativa):
     """Conserva avisos conocidos incluso cuando otra capa envuelve la excepción.
 

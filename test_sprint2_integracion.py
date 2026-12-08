@@ -778,6 +778,7 @@ class InterfazSprint2Tests(unittest.TestCase):
                 raiz.withdraw()
                 auth = Mock()
                 auth.get_profile.return_value = perfil
+                auth.colecciones_disponibles_conexion.return_value = []
                 auth.get_username.return_value = 'usuario_prueba'
                 app = MigracionApp(
                     raiz, HistorialLotes(Path(carpeta) / 'lotes.json'),
@@ -846,6 +847,7 @@ class InterfazSprint2Tests(unittest.TestCase):
             )
             auth = Mock()
             auth.get_profile.return_value = 'Revision'
+            auth.colecciones_disponibles_conexion.return_value = []
             auth.get_username.return_value = 'revisora'
             raiz = tk.Tk()
             raiz.withdraw()
@@ -1134,7 +1136,13 @@ class InterfazSprint2Tests(unittest.TestCase):
             raiz.withdraw()
             app = None
             try:
-                app = MigracionApp(raiz, HistorialLotes(Path(carpeta) / 'lotes.json'))
+                auth = AuthenticationService(Path(carpeta) / 'auth.db')
+                auth.BCRYPT_ROUNDS = 4
+                auth.ensure_admin('prueba')
+                token = auth.authenticate('admin', 'prueba')
+                auth.guardar_coleccion(token, '17')
+                app = MigracionApp(raiz, HistorialLotes(Path(carpeta) / 'lotes.json'), auth, token)
+                app._navegar(app.frame_usuarios)
                 self.assertEqual(len(app.tarjetas_perfil_usuario), 4)
                 self.assertIn('disabled', app.btn_crear_usuario.state())
                 app.entry_nuevo_usuario.insert(0, 'cuenta-demo')
@@ -1161,6 +1169,10 @@ class InterfazSprint2Tests(unittest.TestCase):
                     app.tarjetas_perfil_usuario['Ejecucion'][0].cget('highlightbackground'),
                     app.COLORES['borde'],
                 )
+                app.btn_crear_usuario.invoke()
+                cuenta = auth.authenticate('cuenta-demo', 'clave-demo')
+                self.assertEqual(auth.get_profile(cuenta), 'Revision')
+                self.assertEqual(auth.coleccion_conexion(cuenta)['numero'], '17')
             finally:
                 if app:
                     app.cerrar()
@@ -1300,7 +1312,7 @@ class InterfazSprint2Tests(unittest.TestCase):
                     self.assertIn('disabled', panel.btn_detener.state())
                     self.assertEqual(panel.btn_exportar.winfo_manager(), '')
                     self.assertEqual(panel.btn_revisar.master.winfo_manager(), '')
-                    self.assertEqual('disabled' not in panel.btn_resumen.state(), lote.estado in ('concluido', 'con_incidencias'))
+                    self.assertIn('disabled', panel.btn_resumen.state())
                 panel.filtro.set('En espera'); panel._pintar_tabla()
                 self.assertEqual(len(panel.tabla.get_children()), 1)
                 self.assertEqual(app.historial_lotes.listar(), [])
@@ -1373,7 +1385,12 @@ class InterfazSprint2Tests(unittest.TestCase):
             raiz = tk.Tk(); raiz.withdraw()
             app = None
             try:
-                app = MigracionApp(raiz, HistorialLotes(Path(carpeta) / 'lotes.json'))
+                auth = AuthenticationService(Path(carpeta) / 'auth.db')
+                auth.create_user('admin', 'prueba', 'Administracion')
+                token = auth.authenticate('admin', 'prueba')
+                clave = auth.guardar_coleccion(token, '17')
+                auth.asignar_coleccion(token, 'admin', clave)
+                app = MigracionApp(raiz, HistorialLotes(Path(carpeta) / 'lotes.json'), auth, token)
                 fuente = Path(carpeta) / 'copia.mdb'; fuente.write_bytes(b'copia de prueba')
                 app.var_access_path.set(str(fuente))
                 app._validacion_access = app._firma_access(str(fuente))
@@ -1415,7 +1432,7 @@ class InterfazSprint2Tests(unittest.TestCase):
                 self.assertEqual(app.btn_otra_migracion.winfo_manager(), 'pack')
                 self.assertFalse(hasattr(app, 'btn_exportar'))
                 self.assertIn('disabled', app.panel_lotes.btn_exportar.state())
-                self.assertNotIn('disabled', app.panel_lotes.btn_resumen.state())
+                self.assertIn('disabled', app.panel_lotes.btn_resumen.state())
                 with patch.object(app, '_iniciar_migracion') as iniciar:
                     app.btn_otra_migracion.invoke()
                     iniciar.assert_not_called()

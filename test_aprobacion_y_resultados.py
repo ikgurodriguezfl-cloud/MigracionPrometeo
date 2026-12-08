@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import tkinter as tk
 from tkinter import ttk
 import unittest
-from unittest.mock import MagicMock, Mock
+from unittest.mock import ANY, MagicMock, Mock
 
 from avisos import AvisoUsuario, mensaje_error
 from gui_app import MigracionApp
@@ -109,7 +109,7 @@ class AprobacionPropiaTests(unittest.TestCase):
             self.assertTrue(ajena['puede_aprobar'])
             self.assertTrue(propia['puede_rechazar'])
             app._resolver_correccion('LOTE-1', 7, True)
-            writer.resolver_correccion.assert_called_with(7, 'LOTE-1', 'ana', True, perfil_actual=perfil)
+            writer.resolver_correccion.assert_called_with(7, 'LOTE-1', 'ana', True, perfil_actual=perfil, antes_de_aplicar=ANY)
             self.assertIn(
                 'aprobada por ana',
                 app.historial_lotes.actualizar.call_args.kwargs['evento'],

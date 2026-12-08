@@ -11,6 +11,8 @@ import sqlite3
 import tempfile
 from threading import RLock
 from typing import Optional
+from uuid import uuid4
+from avisos import AvisoUsuario, comprobar_propuestas_resueltas
 
 
 ESTADOS = {
@@ -44,7 +46,10 @@ def ruta_historial():
     return base / 'PrometeoMigrator' / 'lotes.json'
 
 
-def _nuevo_id_lote(lotes):
+def _nuevo_id_lote(lotes, coleccion_id=None):
+    if coleccion_id:
+        # El destino puede recibir lotes desde instalaciones con historiales locales distintos.
+        return f'LOTE-{datetime.now():%Y%m%d}-{uuid4().hex[:16].upper()}'
     prefijo = f'L-{datetime.now():%Y-%m-%d}-'
     consecutivos = [
         int(lote.id[len(prefijo):])
@@ -83,6 +88,8 @@ class Lote:
     bloqueos_marc: Optional[int] = None  # Fichas convertidas con errores MARC en el momento de migrar.
     revision_confirmada_en: Optional[str] = None
     revision_confirmada_por: Optional[str] = None
+    coleccion_id: Optional[str] = None
+    numero_coleccion: Optional[str] = None
 
     @property
     def procesados(self):
@@ -187,6 +194,8 @@ class Lote:
         # Las versiones anteriores construyen Lote(**resumen) y rechazan claves nuevas.
         datos = asdict(self)
         del datos['bloqueos_marc']
+        del datos['coleccion_id']
+        del datos['numero_coleccion']
         return datos
 
 
@@ -202,7 +211,7 @@ def acciones_lote(lote, ocupado=False, fuente_validada=False, destino_coincide=F
             and lote.estado in ('concluido', 'con_incidencias', 'detenido')
             and bool(lote.pendientes or lote.errores or lote.bloqueos_marc)
         ),
-        'resumen': bool(lote and lote.estado in ('concluido', 'con_incidencias', 'detenido')),
+        'resumen': bool(real and lote.revision_confirmada_en),
         'incidencias': bool(lote and (lote.errores or lote.incidencias)),
         'revision': bool(real and not ocupado and destino_coincide and lote.correctos),
         'confirmar_revision': bool(
@@ -240,6 +249,12 @@ class HistorialLotes:
             with conexion:
                 conexion.execute('CREATE TABLE IF NOT EXISTS lotes (id TEXT PRIMARY KEY, resumen TEXT NOT NULL)')
                 conexion.execute('CREATE TABLE IF NOT EXISTS validacion_marc (lote TEXT PRIMARY KEY, bloqueos INTEGER NOT NULL)')
+                conexion.execute('CREATE TABLE IF NOT EXISTS colecciones_lote (lote TEXT PRIMARY KEY, '
+                                 'coleccion_id TEXT NOT NULL, numero TEXT NOT NULL)')
+                conexion.execute('CREATE TABLE IF NOT EXISTS informes_revision (lote TEXT NOT NULL, fecha TEXT NOT NULL, '
+                                 'documento TEXT NOT NULL, PRIMARY KEY(lote, fecha))')
+                conexion.execute('CREATE TABLE IF NOT EXISTS constancias_revision (lote TEXT NOT NULL, '
+                                 'fecha TEXT NOT NULL, pdf BLOB NOT NULL, vigente INTEGER NOT NULL, PRIMARY KEY(lote, fecha))')
                 conexion.execute(
                     'CREATE TABLE IF NOT EXISTS resultados ('
                     'lote TEXT NOT NULL, posicion INTEGER NOT NULL, datos TEXT NOT NULL, '
@@ -253,8 +268,10 @@ class HistorialLotes:
     def _cargar_incrementales(self):
         try:
             with closing(self._conexion_detalle()) as conexion:
-                lotes = [Lote(**json.loads(resumen), bloqueos_marc=bloqueos) for resumen, bloqueos in conexion.execute(
-                    'SELECT l.resumen, v.bloqueos FROM lotes l LEFT JOIN validacion_marc v ON v.lote=l.id ORDER BY l.rowid'
+                lotes = [Lote(**json.loads(resumen), bloqueos_marc=bloqueos, coleccion_id=clave, numero_coleccion=numero)
+                         for resumen, bloqueos, clave, numero in conexion.execute(
+                    'SELECT l.resumen, v.bloqueos, c.coleccion_id, c.numero FROM lotes l '
+                    'LEFT JOIN validacion_marc v ON v.lote=l.id LEFT JOIN colecciones_lote c ON c.lote=l.id ORDER BY l.rowid'
                 )]
             for lote in lotes:
                 lote.validar(detalle=False)
@@ -272,13 +289,16 @@ class HistorialLotes:
             self.error_carga = f'No se pudo cargar el detalle del historial: {exc}'
             self.solo_lectura = True
 
-    def _guardar_incremental(self, lote, filas=()):
+    def _guardar_incremental(self, lote, filas=(), informe=None):
         if self.solo_lectura:
             raise OSError('El historial está en modo de consulta.')
         lote.validar(detalle=False)
         inicio = lote.procesados - len(filas)
         try:
             with closing(self._conexion_detalle()) as conexion, conexion:
+                if informe is not None:
+                    conexion.execute('INSERT INTO informes_revision VALUES (?, ?, ?)',
+                                     (lote.id, lote.revision_confirmada_en, informe))
                 conexion.executemany(
                     'INSERT INTO resultados (lote, posicion, datos) VALUES (?, ?, ?)',
                     ((lote.id, pos, json.dumps(fila, ensure_ascii=False))
@@ -289,6 +309,10 @@ class HistorialLotes:
                     'ON CONFLICT(id) DO UPDATE SET resumen=excluded.resumen',
                     (lote.id, json.dumps(lote.datos_historial(), ensure_ascii=False)),
                 )
+                if lote.coleccion_id:
+                    conexion.execute('INSERT INTO colecciones_lote VALUES (?, ?, ?) ON CONFLICT(lote) '
+                                     'DO UPDATE SET numero=excluded.numero',
+                                     (lote.id, lote.coleccion_id, lote.numero_coleccion))
                 if lote.bloqueos_marc is not None:
                     conexion.execute('INSERT INTO validacion_marc (lote,bloqueos) VALUES (?, ?) ON CONFLICT(lote) '
                                      'DO UPDATE SET bloqueos=excluded.bloqueos', (lote.id, lote.bloqueos_marc))
@@ -317,7 +341,9 @@ class HistorialLotes:
             if documento.get('version') != 1 or not isinstance(documento.get('lotes'), list):
                 raise ValueError('Formato no reconocido.')
             bloqueos = documento.get('bloqueos_marc', {})
-            lotes = [Lote(**dato, bloqueos_marc=bloqueos.get(dato.get('id'))) for dato in documento['lotes']]
+            colecciones = documento.get('colecciones_lote', {})
+            lotes = [Lote(**dato, bloqueos_marc=bloqueos.get(dato['id']), **colecciones.get(dato['id'], {}))
+                     for dato in documento['lotes']]
             if len({lote.id for lote in lotes}) != len(lotes):
                 raise ValueError('Identificadores repetidos.')
             for lote in lotes:
@@ -353,6 +379,10 @@ class HistorialLotes:
                 bloqueos = {lote.id: lote.bloqueos_marc for lote in lotes if lote.bloqueos_marc is not None}
                 if bloqueos:
                     documento['bloqueos_marc'] = bloqueos
+                colecciones = {l.id: {'coleccion_id': l.coleccion_id, 'numero_coleccion': l.numero_coleccion}
+                               for l in lotes if l.coleccion_id}
+                if colecciones:
+                    documento['colecciones_lote'] = colecciones
                 json.dump(documento, archivo, ensure_ascii=False, indent=2)
             os.replace(temporal, self.ruta)
         finally:
@@ -375,6 +405,71 @@ class HistorialLotes:
             lote = next((lote for lote in self._lotes if lote.id == identificador), None)
         if lote is not None:
             return self._resumen(lote) if resumen else self._detalle(copy.deepcopy(lote))
+
+    def confirmar_revision(self, identificador, usuario, revision):
+        """Guarda la evidencia completa antes de publicar la confirmación en el historial."""
+        comprobar_propuestas_resueltas(sum(c['estado'] == 'PENDIENTE' for c in revision['correcciones']))
+        with self._lock:
+            lote = self.obtener(identificador)
+            if not lote or lote.estado not in ('concluido', 'con_incidencias') or lote.pendientes or not lote.correctos:
+                raise AvisoUsuario('Solo puedes confirmar la revisión de un lote terminado.')
+            fecha = datetime.now().astimezone().isoformat(timespec='microseconds')
+            lote.revision_confirmada_en = fecha
+            lote.revision_confirmada_por = usuario
+            mensaje = f'Revisión confirmada por {usuario}.'
+            lote.evento(mensaje)
+            lote.validar()
+            documento = json.dumps({'lote': asdict(lote), 'revision': revision}, ensure_ascii=False)
+            if lote.id in self._incrementales:
+                self._persistir(self._resumen(lote), informe=documento)
+            else:
+                # Los historiales JSON publican la referencia después de guardar su documento.
+                with closing(self._conexion_detalle()) as db, db:
+                    db.execute('INSERT INTO informes_revision VALUES (?, ?, ?)', (identificador, fecha, documento))
+                self._persistir(lote)
+            return lote, revision
+
+    def invalidar_constancia(self, identificador):
+        # Conserva todas las versiones emitidas, incluso si otro proceso abrió este lote.
+        with self._lock:
+            with closing(self._conexion_detalle()) as db, db:
+                db.execute('UPDATE constancias_revision SET vigente=0 WHERE lote=? AND vigente=1', (identificador,))
+            self.actualizar(identificador, revision_confirmada_en=None, revision_confirmada_por=None,
+                            evento='La revisión deberá confirmarse nuevamente por un cambio en las propuestas.')
+
+    def constancia_disponible(self, lote):
+        if not lote or not lote.revision_confirmada_en or not self.ruta_detalle.exists():
+            return False
+        with closing(self._conexion_detalle()) as db:
+            return bool(db.execute('SELECT 1 FROM constancias_revision WHERE lote=? AND fecha=? AND vigente=1',
+                                   (lote.id, lote.revision_confirmada_en)).fetchone())
+
+    def archivar_constancia(self, lote, pdf):
+        with self._lock, closing(self._conexion_detalle()) as db, db:
+            db.execute('UPDATE constancias_revision SET vigente=0 WHERE lote=? AND fecha<>? AND vigente=1',
+                       (lote.id, lote.revision_confirmada_en))
+            db.execute('INSERT INTO constancias_revision (lote, fecha, pdf, vigente) VALUES (?,?,?,1) '
+                       'ON CONFLICT(lote,fecha) DO NOTHING', (lote.id, lote.revision_confirmada_en, pdf))
+
+    def leer_constancia(self, lote):
+        if lote and lote.revision_confirmada_en and self.ruta_detalle.exists():
+            with closing(self._conexion_detalle()) as db:
+                fila = db.execute('SELECT pdf FROM constancias_revision WHERE lote=? AND fecha=? AND vigente=1',
+                                  (lote.id, lote.revision_confirmada_en)).fetchone()
+                if fila:
+                    return fila[0]
+        raise AvisoUsuario('La constancia de este lote aún no está disponible. Confirma la revisión para generarla.')
+
+    def obtener_informe(self, identificador):
+        lote = self.obtener(identificador)
+        if lote.revision_confirmada_en and self.ruta_detalle.exists():
+            with closing(self._conexion_detalle()) as db:
+                fila = db.execute('SELECT documento FROM informes_revision WHERE lote=? AND fecha=?',
+                                  (identificador, lote.revision_confirmada_en)).fetchone()
+            if fila:
+                datos = json.loads(fila[0])
+                return Lote(**datos['lote']), datos['revision']
+        return lote, None
 
     def pagina_convertidas(self, identificador, inicio, cantidad):
         """Lee sólo las referencias de la página, también para el historial anterior."""
@@ -444,33 +539,35 @@ class HistorialLotes:
             )
             return contar(json.loads(dato) for dato, in filas)
 
-    def _persistir(self, lote, *, incremental=False, filas=()):
+    def _persistir(self, lote, *, incremental=False, filas=(), informe=None):
         lotes = self._lotes.copy()
         indice = next((i for i, anterior in enumerate(lotes) if anterior.id == lote.id), len(lotes))
         lotes[indice:indice + 1] = [lote]
         if incremental or lote.id in self._incrementales:
-            self._guardar_incremental(lote, filas)
+            self._guardar_incremental(lote, filas, informe)
             self._incrementales.add(lote.id)
         else:
             self._guardar(lotes)
         self._lotes = lotes
 
-    def recibir(self, fuente, total, *, incremental=False):
+    def recibir(self, fuente, total, *, incremental=False, coleccion=None):
         with self._lock:
             fuente = os.path.abspath(fuente)
+            clave = coleccion['id'] if coleccion else None
             lote = next((item for item in reversed(self._lotes)
-                         if item.fuente == fuente and item.estado == 'en_espera'), None)
+                         if item.fuente == fuente and item.coleccion_id == clave and item.estado == 'en_espera'), None)
             if lote is None:
-                lote = Lote(_nuevo_id_lote(self._lotes), fuente, total, total)
+                lote = Lote(_nuevo_id_lote(self._lotes, clave), fuente, total, total, coleccion_id=clave)
                 lote.evento('Respaldo validado. Lote recibido y en espera de ejecución.')
             else:
                 lote = copy.deepcopy(lote)
                 lote.total_recibidos = lote.total_objetivo = total
                 lote.evento('Se actualizó el conteo del respaldo validado.')
+            lote.numero_coleccion = coleccion['numero'] if coleccion else None
             self._persistir(lote, incremental=incremental)
             return copy.deepcopy(lote)
 
-    def recibir_reprocesamiento(self, identificador, total, *, incremental=False):
+    def recibir_reprocesamiento(self, identificador, total, *, incremental=False, coleccion=None):
         if type(total) is not int or total < 0:
             raise ValueError('El conteo del respaldo debe ser un entero no negativo.')
         with self._lock:
@@ -485,13 +582,17 @@ class HistorialLotes:
                 raise ValueError(
                     'El respaldo tiene un número de fichas distinto al lote original.'
                 )
+            if origen.coleccion_id and coleccion and origen.coleccion_id != coleccion['id']:
+                raise ValueError('El reprocesamiento debe usar la colección del lote original.')
             if origen.total_objetivo > total:
                 raise ValueError('El alcance del lote original no es válido para reprocesar.')
 
             nuevo = Lote(
-                _nuevo_id_lote(self._lotes),
+                _nuevo_id_lote(self._lotes, coleccion['id'] if coleccion else origen.coleccion_id),
                 origen.fuente, total, origen.total_objetivo,
                 lote_origen=origen.id,
+                coleccion_id=coleccion['id'] if coleccion else origen.coleccion_id,
+                numero_coleccion=coleccion['numero'] if coleccion else origen.numero_coleccion,
             )
             nuevo.evento(
                 f'Reprocesamiento del lote {origen.id}. Se conservarán los '
