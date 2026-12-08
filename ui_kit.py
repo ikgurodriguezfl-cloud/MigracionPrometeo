@@ -681,7 +681,7 @@ def _recolorear_estilos(raiz, mapa, perfil):
 def _actualizar_modulos_importadores(perfil):
     paleta = PALETAS_CONTRASTE[perfil]
     # Las pantallas existentes importan estos colores directamente desde ui_kit.
-    for nombre in ('gui_app', 'login_screen', 'panel_lotes', 'koha_results_view'):
+    for nombre in ('gui_app', 'login_screen', 'panel_lotes'):
         modulo = sys.modules.get(nombre)
         if modulo is None:
             continue
@@ -969,9 +969,7 @@ def instalar_estilos(raiz: tk.Tk) -> ttk.Style:
     estilo.configure('AppTitle.TLabel', background=FONDO, foreground=TEXTO,
                      font=(FUENTE, TAM_TITULO_PAGINA, 'bold'))
     estilo.configure('PageTitle.TLabel', background=FONDO, foreground=TEXTO,
-                     font=(FUENTE, TAM_TITULO_PAGINA, 'bold'))
-    estilo.configure('PageSubtitle.TLabel', background=FONDO, foreground=TEXTO_SECUNDARIO,
-                     font=(FUENTE, TAM_SUBTITULO_PAGINA))
+                     font=(FUENTE, TAM_TITULO_PAGINA + 6, 'bold'))
 
     # Entradas
     estilo.configure('TEntry', fieldbackground=SUPERFICIE, foreground=TEXTO,
@@ -1246,23 +1244,19 @@ def campo_formulario(parent, texto, variable, ancho=30, show=None, estilo_label=
 
 
 def encabezado_pagina(
-    parent, titulo, descripcion, estilo_pagina='App.TFrame', icono='file',
+    parent, titulo, estilo_pagina='App.TFrame', icono='file',
 ):
-    """Encabezado compacto con icono, titulo y una linea de contexto."""
+    """Encabezado de página con icono y título destacado."""
     contenedor = ttk.Frame(parent, style=estilo_pagina)
     contenedor.pack(
         fill='x', padx=ESPACIO_L, pady=(ESPACIO_L, ESPACIO_M),
     )
     crear_icono(
-        contenedor, icono, color=TEXTO_PRIMARIO, size=20, fondo=FONDO,
+        contenedor, icono, color=TEXTO_PRIMARIO, size=28, fondo=FONDO,
     ).pack(side='left', padx=(0, ESPACIO_S))
     texto = ttk.Frame(contenedor, style=estilo_pagina)
     texto.pack(side='left', fill='x', expand=True)
     ttk.Label(texto, text=titulo, style='PageTitle.TLabel').pack(anchor='w')
-    ttk.Label(
-        texto, text=descripcion, style='PageSubtitle.TLabel',
-        wraplength=1100,
-    ).pack(anchor='w', pady=(ESPACIO_S, 0))
     return contenedor
 
 

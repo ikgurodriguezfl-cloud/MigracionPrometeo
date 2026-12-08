@@ -1,6 +1,7 @@
 """Prueba el enlace del proceso real al panel con conexiones sustituidas."""
 from pathlib import Path
 from contextlib import nullcontext
+from datetime import datetime
 from queue import Queue
 from threading import Event
 from types import SimpleNamespace
@@ -13,7 +14,11 @@ from tkinter import ttk
 from auth import AuthenticationService
 from gui_app import MigracionApp
 from login_screen import LoginScreen
-from lotes import HistorialLotes
+from lotes import HistorialLotes, Lote
+from panel_lotes import (
+    crear_reporte_actividad_mensual_pdf,
+    datos_reporte_actividad_mensual,
+)
 from marc_converter import MarcConverter
 from io import StringIO
 from pymarc import parse_xml_to_array
@@ -433,19 +438,338 @@ class IntegracionSprint2Tests(unittest.TestCase):
 
 
 class InterfazSprint2Tests(unittest.TestCase):
+    def test_reporte_mensual_reune_eventos_de_todos_los_lotes(self):
+        primero = Lote('L-001', '<origen>.mdb', 1, 1)
+        primero.actividad = [
+            {'fecha': '2026-03-04T10:15:00', 'mensaje': '<Revisión> completa'},
+            {'fecha': '2026-02-28T23:59:00', 'mensaje': 'Fuera del mes'},
+        ]
+        segundo = Lote('L-002', 'coleccion.mdb', 1, 1)
+        segundo.actividad = [
+            {'fecha': '2026-03-02T08:30:00', 'mensaje': 'Lote recibido'},
+        ]
+
+        reporte = datos_reporte_actividad_mensual(
+            [primero, segundo], 2026, 3,
+        )
+
+        self.assertEqual(reporte['resumen']['lotes'], 2)
+        self.assertEqual(reporte['resumen']['eventos'], 2)
+        self.assertEqual(
+            [evento[1].id for evento in reporte['eventos']],
+            ['L-002', 'L-001'],
+        )
+        self.assertEqual(
+            reporte['eventos_por_lote'], {'L-001': 1, 'L-002': 1},
+        )
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = Path(carpeta) / 'reporte.pdf'
+            crear_reporte_actividad_mensual_pdf(
+                ruta, [primero, segundo], 2026, 3,
+            )
+            contenido = ruta.read_bytes()
+        self.assertTrue(contenido.startswith(b'%PDF-'))
+        self.assertGreater(len(contenido), 1000)
+
+    def test_reporte_mensual_rechaza_fechas_de_actividad_invalidas(self):
+        lote = Lote('L-003', 'coleccion.mdb', 1, 1)
+        lote.actividad = [{'fecha': 'fecha inválida', 'mensaje': 'Evento'}]
+
+        with self.assertRaisesRegex(ValueError, 'L-003'):
+            datos_reporte_actividad_mensual([lote], 2026, 3)
+
+    def test_reporte_mensual_no_se_genera_si_el_periodo_no_tiene_lotes(self):
+        lote = Lote('L-004', 'coleccion.mdb', 1, 1)
+        lote.actividad = [
+            {'fecha': '2026-02-28T23:59:00', 'mensaje': 'Lote recibido'},
+        ]
+        with tempfile.TemporaryDirectory() as carpeta:
+            ruta = Path(carpeta) / 'reporte.pdf'
+            with self.assertRaisesRegex(ValueError, 'No hay actividad'):
+                crear_reporte_actividad_mensual_pdf(
+                    ruta, [lote], 2026, 3,
+                )
+            self.assertFalse(ruta.exists())
+
+    def test_dialogo_reporte_bloquea_periodos_sin_actividad(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            raiz = tk.Tk()
+            raiz.withdraw()
+            app = None
+            modal = None
+            try:
+                app = MigracionApp(
+                    raiz, HistorialLotes(Path(carpeta) / 'lotes.json'),
+                )
+                panel = app.panel_lotes
+                panel.demo.set(False)
+                panel.politica = lambda *_args, **_kwargs: {
+                    'exportar_historial': True,
+                }
+                lote = Lote('L-005', 'coleccion.mdb', 1, 1)
+                lote.actividad = [
+                    {'fecha': '2099-01-01T10:00:00', 'mensaje': 'Lote recibido'},
+                ]
+                panel.lotes = [lote]
+                panel._imprimir_reporte_mensual()
+                raiz.update_idletasks()
+
+                pendientes = list(raiz.winfo_children())
+                descendientes = []
+                while pendientes:
+                    widget = pendientes.pop()
+                    descendientes.append(widget)
+                    pendientes.extend(widget.winfo_children())
+                modal = next(
+                    widget for widget in descendientes
+                    if isinstance(widget, tk.Toplevel)
+                )
+                btn_descargar = next(
+                    widget for widget in descendientes
+                    if isinstance(widget, ttk.Button)
+                    and widget.cget('text') == 'Descargar PDF'
+                )
+
+                self.assertIn('disabled', btn_descargar.state())
+            finally:
+                if modal:
+                    modal.destroy()
+                if app:
+                    app.cerrar()
+                else:
+                    raiz.destroy()
+
+    def test_dialogo_reporte_actualiza_el_periodo_y_habilita_pdf_con_actividad(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            raiz = tk.Tk()
+            raiz.withdraw()
+            app = None
+            modal = None
+            try:
+                app = MigracionApp(
+                    raiz, HistorialLotes(Path(carpeta) / 'lotes.json'),
+                )
+                panel = app.panel_lotes
+                panel.demo.set(False)
+                panel.politica = lambda *_args, **_kwargs: {
+                    'exportar_historial': True,
+                }
+                lote = Lote('L-006', 'coleccion.mdb', 1, 1)
+                lote.actividad = [{
+                    'fecha': datetime.now().replace(day=1).isoformat(),
+                    'mensaje': 'Lote recibido',
+                }]
+                panel.lotes = [lote]
+                panel._imprimir_reporte_mensual()
+                raiz.update_idletasks()
+
+                pendientes = list(raiz.winfo_children())
+                descendientes = []
+                while pendientes:
+                    widget = pendientes.pop()
+                    descendientes.append(widget)
+                    pendientes.extend(widget.winfo_children())
+                modal = next(
+                    widget for widget in descendientes
+                    if isinstance(widget, tk.Toplevel)
+                )
+                widgets_modal = []
+                pendientes = list(modal.winfo_children())
+                while pendientes:
+                    widget = pendientes.pop()
+                    widgets_modal.append(widget)
+                    pendientes.extend(widget.winfo_children())
+                btn_descargar = next(
+                    widget for widget in widgets_modal
+                    if isinstance(widget, ttk.Button)
+                    and widget.cget('text') == 'Descargar PDF'
+                )
+                campo_anio = next(
+                    widget for widget in widgets_modal
+                    if isinstance(widget, ttk.Entry)
+                )
+
+                self.assertNotIn('disabled', btn_descargar.state())
+                campo_anio.delete(0, 'end')
+                campo_anio.insert(0, '2099')
+                raiz.update_idletasks()
+                self.assertIn('disabled', btn_descargar.state())
+            finally:
+                if modal:
+                    modal.destroy()
+                if app:
+                    app.cerrar()
+                else:
+                    raiz.destroy()
+
+    def test_metricas_resumen_reflejan_los_lotes_y_sus_detalles(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            raiz = tk.Tk()
+            raiz.withdraw()
+            app = None
+            try:
+                app = MigracionApp(
+                    raiz, HistorialLotes(Path(carpeta) / 'lotes.json'),
+                )
+                panel = app.panel_lotes
+                panel.demo.set(True)
+                panel.actualizar()
+
+                self.assertEqual(panel.metricas['total_lotes'].cget('text'), '4')
+                self.assertEqual(
+                    panel.metricas['fichas_correctas'].cget('text'), '224',
+                )
+                self.assertEqual(
+                    panel.detalles_metricas['total_lotes'].cget('text'),
+                    '3 con avance · 1 sin iniciar',
+                )
+                self.assertEqual(
+                    panel.detalles_metricas['fichas_correctas'].cget('text'),
+                    'Registros en 3 lotes',
+                )
+                self.assertEqual(
+                    panel.detalles_metricas['requieren_revision'].cget('text'),
+                    '1 con incidencias · 0 detenidos',
+                )
+                self.assertFalse(hasattr(panel, 'lbl_lectura_rapida'))
+            finally:
+                if app:
+                    app.cerrar()
+                else:
+                    raiz.destroy()
+
+    def test_actividad_reciente_muestra_solo_los_cuatro_lotes_mas_recientes(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            raiz = tk.Tk()
+            raiz.withdraw()
+            app = None
+            try:
+                app = MigracionApp(
+                    raiz, HistorialLotes(Path(carpeta) / 'lotes.json'),
+                )
+                panel = app.panel_lotes
+                panel.lotes = [
+                    Lote(
+                        f'LOTE-{indice}',
+                        f'coleccion{indice}.mdb',
+                        1,
+                        1,
+                        actualizado_en=f'2026-01-01T00:0{indice}:00',
+                    )
+                    for indice in range(6)
+                ]
+
+                panel._pintar_recientes()
+
+                filas = panel.lista_recientes.winfo_children()
+                titulos = [
+                    next(
+                        widget.cget('text')
+                        for widget in fila.winfo_children()
+                        if isinstance(widget, ttk.Label)
+                        and widget.cget('style') == 'RecentTitle.TLabel'
+                    )
+                    for fila in filas
+                ]
+                self.assertEqual(len(filas), 4)
+                self.assertEqual(
+                    [titulo.split(' · ', 1)[0] for titulo in titulos],
+                    ['LOTE-5', 'LOTE-4', 'LOTE-3', 'LOTE-2'],
+                )
+                self.assertTrue(all(
+                    int(widget.grid_info()['row']) == 0
+                    for fila in filas
+                    for widget in fila.winfo_children()
+                ))
+                self.assertFalse(any(
+                    isinstance(widget, ttk.Scrollbar)
+                    for widget in panel.lista_recientes.winfo_children()
+                ))
+            finally:
+                if app:
+                    app.cerrar()
+                else:
+                    raiz.destroy()
+
+    def test_actividad_reciente_abre_el_detalle_del_lote(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            raiz = tk.Tk()
+            raiz.withdraw()
+            app = None
+            try:
+                app = MigracionApp(
+                    raiz, HistorialLotes(Path(carpeta) / 'lotes.json'),
+                )
+                panel = app.panel_lotes
+                panel.demo.set(True)
+                panel.actualizar()
+                primera_fila = panel.lista_recientes.winfo_children()[0]
+                boton_abrir = next(
+                    widget for widget in primera_fila.winfo_children()
+                    if isinstance(widget, ttk.Button) and widget.cget('text') == 'Abrir'
+                )
+
+                boton_abrir.invoke()
+
+                self.assertEqual(panel._vista_actual, 'historial')
+                self.assertEqual(panel._historial_pagina_actual, 'detalle')
+                self.assertIsNotNone(panel.seleccionado)
+            finally:
+                if app:
+                    app.cerrar()
+                else:
+                    raiz.destroy()
+
+    def test_cambiar_origen_o_destino_restablece_estado_de_validacion(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            raiz = tk.Tk()
+            raiz.withdraw()
+            app = None
+            try:
+                app = MigracionApp(
+                    raiz, HistorialLotes(Path(carpeta) / 'lotes.json'),
+                )
+                app.var_access_path.set('')
+                self.assertIn('disabled', app.btn_revisar_access.state())
+                self.assertIn('Selecciona un archivo', app.lbl_conteo_access.cget('text'))
+                origen = Path(carpeta) / 'catalogo.accdb'
+                origen.write_bytes(b'prueba')
+                app.lbl_conteo_access.configure(text='Archivo revisado · 10 fichas encontradas.')
+                app._validacion_access = ('origen-anterior',)
+
+                app.var_access_path.set(str(origen))
+
+                self.assertIsNone(app._validacion_access)
+                self.assertIn('Pendiente', app.lbl_conteo_access.cget('text'))
+                self.assertNotIn('disabled', app.btn_revisar_access.state())
+                self.assertEqual(app.entry_pass_widget.cget('show'), '*')
+                app.chk_mostrar_password_mysql.invoke()
+                self.assertEqual(app.entry_pass_widget.cget('show'), '')
+                app.chk_mostrar_password_mysql.invoke()
+                self.assertEqual(app.entry_pass_widget.cget('show'), '*')
+
+                app._mysql_validado = True
+                app.lbl_conteo_mysql.configure(text='Conexión comprobada · 10 fichas en el destino.')
+                app.entry_host.set('servidor-nuevo')
+
+                self.assertFalse(app._mysql_validado)
+                self.assertIn('Cambios sin comprobar', app.lbl_conteo_mysql.cget('text'))
+            finally:
+                if app:
+                    app.cerrar()
+                else:
+                    raiz.destroy()
+
     def test_navegacion_muestra_solo_secciones_del_rol(self):
         perfiles = {
-            'Revision': {'Inicio', 'Resultados de importación'},
-            'Aprobacion': {
-                'Inicio', 'Actividad', 'Resultados de importación',
-            },
+            'Revision': {'Inicio'},
+            'Aprobacion': {'Inicio'},
             'Ejecucion': {
                 'Inicio', 'Conexión', 'Preparación', 'Migración',
-                'Actividad', 'Resultados de importación',
             },
             'Administracion': {
                 'Inicio', 'Conexión', 'Preparación', 'Migración',
-                'Actividad', 'Usuarios', 'Resultados de importación',
+                'Usuarios',
             },
         }
         for perfil, esperado in perfiles.items():
@@ -484,7 +808,7 @@ class InterfazSprint2Tests(unittest.TestCase):
                 app.var_limite.set('25')
                 app.progress['value'] = 75
                 app.lbl_estado.configure(text='Lote anterior: Concluido')
-                app.lbl_stats.configure(text='Guardadas en este lote: 25')
+                app.estadisticas_migracion['guardadas'].configure(text='25')
                 app.lbl_resultado_migracion.configure(text='Resultado anterior')
                 app.acciones_fin_migracion.grid()
                 app._lote_actual_id = 'LOTE-ANTERIOR'
@@ -495,7 +819,9 @@ class InterfazSprint2Tests(unittest.TestCase):
                 self.assertIs(app.pagina_actual, app.frame_conexion)
                 self.assertEqual(app.progress['value'], 0)
                 self.assertEqual(app.lbl_estado.cget('text'), 'Listo para iniciar.')
-                self.assertIn('Guardadas en este lote: 0', app.lbl_stats.cget('text'))
+                self.assertEqual(
+                    app.estadisticas_migracion['guardadas'].cget('text'), '0',
+                )
                 self.assertEqual(app.lbl_resultado_migracion.cget('text'), '')
                 self.assertEqual(app.acciones_fin_migracion.winfo_manager(), '')
                 self.assertEqual(app.var_access_path.get(), str(origen))
@@ -658,6 +984,7 @@ class InterfazSprint2Tests(unittest.TestCase):
                 raiz.update()
                 ventana_principal.state.assert_called_with('zoomed')
                 self.assertEqual(panel._cabecera_panel.winfo_manager(), '')
+                self.assertEqual(panel._flow_panel.winfo_manager(), '')
                 self.assertEqual(panel._navegacion_panel.winfo_manager(), '')
                 self.assertEqual(
                     panel.ruta_actual(),
@@ -780,6 +1107,7 @@ class InterfazSprint2Tests(unittest.TestCase):
                 self.assertEqual(panel._historial_pagina_actual, 'detalle')
                 self.assertNotIn('revision', panel._historial_paginas)
                 self.assertEqual(panel._cabecera_panel.winfo_manager(), 'grid')
+                self.assertEqual(panel._flow_panel.winfo_manager(), '')
                 self.assertEqual(panel._navegacion_panel.winfo_manager(), 'grid')
                 ventana_principal.state.assert_any_call('normal')
                 ventana_principal.geometry.assert_called_with('1280x720+0+0')
@@ -800,6 +1128,76 @@ class InterfazSprint2Tests(unittest.TestCase):
         finally:
             raiz.destroy()
 
+    def test_formulario_usuario_resalta_perfiles_y_valida_confirmacion(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            raiz = tk.Tk()
+            raiz.withdraw()
+            app = None
+            try:
+                app = MigracionApp(raiz, HistorialLotes(Path(carpeta) / 'lotes.json'))
+                self.assertEqual(len(app.tarjetas_perfil_usuario), 4)
+                self.assertIn('disabled', app.btn_crear_usuario.state())
+                app.entry_nuevo_usuario.insert(0, 'cuenta-demo')
+                app.entry_nueva_contrasena.insert(0, 'clave-demo')
+                app.entry_confirmacion_contrasena.insert(0, 'otra-clave')
+                self.assertEqual(
+                    app.lbl_usuario_estado.cget('text'),
+                    'Las contraseñas no coinciden.',
+                )
+                self.assertIn('disabled', app.btn_crear_usuario.state())
+                app.entry_confirmacion_contrasena.delete(0, tk.END)
+                app.entry_confirmacion_contrasena.insert(0, 'clave-demo')
+                self.assertEqual(
+                    app.lbl_usuario_estado.cget('text'),
+                    'Datos completos. Cuenta lista para crear.',
+                )
+                self.assertNotIn('disabled', app.btn_crear_usuario.state())
+                app.var_perfil_nuevo_usuario.set('Revision')
+                self.assertEqual(
+                    app.tarjetas_perfil_usuario['Revision'][0].cget('highlightbackground'),
+                    app.COLORES['guinda'],
+                )
+                self.assertEqual(
+                    app.tarjetas_perfil_usuario['Ejecucion'][0].cget('highlightbackground'),
+                    app.COLORES['borde'],
+                )
+            finally:
+                if app:
+                    app.cerrar()
+                else:
+                    raiz.destroy()
+
+    def test_preparacion_actualiza_estado_de_equivalencias_al_editar(self):
+        with tempfile.TemporaryDirectory() as carpeta:
+            raiz = tk.Tk()
+            raiz.withdraw()
+            app = None
+            try:
+                app = MigracionApp(raiz, HistorialLotes(Path(carpeta) / 'lotes.json'))
+                editor = app.txt_mapeo
+                editor.delete('1.0', tk.END)
+                editor.insert('1.0', '{')
+                editor.edit_modified(True)
+                app._texto_mapeo_modificado(SimpleNamespace(widget=editor))
+                self.assertEqual(
+                    app.lbl_estado_mapeo_sucursales.cget('text'),
+                    'JSON no válido',
+                )
+
+                editor.delete('1.0', tk.END)
+                editor.insert('1.0', '{"165": "ITT"}')
+                editor.edit_modified(True)
+                app._texto_mapeo_modificado(SimpleNamespace(widget=editor))
+                self.assertEqual(
+                    app.lbl_estado_mapeo_sucursales.cget('text'),
+                    '✓ 1 regla',
+                )
+            finally:
+                if app:
+                    app.cerrar()
+                else:
+                    raiz.destroy()
+
     def test_panel_integrado_y_botones_de_ejemplo(self):
         with tempfile.TemporaryDirectory() as carpeta:
             raiz = tk.Tk()
@@ -815,7 +1213,9 @@ class InterfazSprint2Tests(unittest.TestCase):
                     list(panel._vistas_contenido),
                     ['resumen', 'historial', 'analisis'],
                 )
-                self.assertEqual(panel._vista_actual, 'historial')
+                self.assertEqual(panel._vista_actual, 'resumen')
+                self.assertEqual(panel._flow_panel.winfo_manager(), 'grid')
+                self.assertEqual(panel.sin_lotes.winfo_manager(), 'grid')
                 self.assertEqual(panel._historial_pagina_actual, 'lista')
                 self.assertEqual(
                     list(panel.tabla.cget('columns')),
@@ -840,9 +1240,12 @@ class InterfazSprint2Tests(unittest.TestCase):
                 panel._mostrar_vista('analisis')
                 self.assertEqual(panel._vista_actual, 'analisis')
                 panel._mostrar_vista('resumen')
+                self.assertEqual(panel._flow_panel.winfo_manager(), 'grid')
                 panel.demo.set(True); panel._cambiar_modo()
                 panel._mostrar_vista('historial')
+                self.assertEqual(panel._flow_panel.winfo_manager(), '')
                 self.assertEqual(len(panel.tabla.get_children()), 4)
+                self.assertEqual(panel.sin_lotes.winfo_manager(), '')
                 lote_prueba = panel.lotes[0]
                 valores_originales = (
                     lote_prueba.total_recibidos, lote_prueba.total_objetivo,
@@ -923,11 +1326,19 @@ class InterfazSprint2Tests(unittest.TestCase):
                 self.assertEqual(app._nav_items[app.frame_config].cget('state'), 'normal')
                 self.assertEqual(app._nav_items[app.frame_migracion].cget('state'), 'normal')
                 self.assertEqual(app._nav_items[app.panel_lotes].cget('state'), 'normal')
-                self.assertIn('sección Conexión', app.lbl_aviso_inicio.cget('text'))
+                self.assertIs(app.btn_revisar_conexion.master, app.marco_estado_progreso)
+                self.assertEqual(app._pasos_flujo_migracion[0][2].cget('text'), 'Configura')
+                self.assertEqual(
+                    app._pasos_flujo_migracion[0][3].cget('text'),
+                    'Define qué fichas procesar.',
+                )
+                self.assertIn('archivo de origen', app.lbl_estado.cget('text'))
+                self.assertEqual(app.btn_revisar_conexion.winfo_manager(), 'grid')
+                self.assertNotIn('disabled', app.btn_revisar_conexion.state())
                 self.assertIn('disabled', app.btn_ejecutar.state())
-                self.assertEqual(app.lbl_existentes_instruccion.grid_info()['row'], 2)
-                self.assertEqual(app.lbl_limite_instruccion.grid_info()['row'], 3)
-                self.assertIn('ejemplares faltantes', app.lbl_existentes_instruccion.cget('text'))
+                self.assertEqual(app.lbl_existentes_instruccion.winfo_manager(), 'pack')
+                self.assertIn('agrega faltantes', app.lbl_existentes_instruccion.cget('text'))
+                self.assertIn('sin borrar ejemplares', app.lbl_existentes_instruccion.cget('text'))
 
                 origen = Path(carpeta) / 'origen.accdb'
                 origen.write_bytes(b'prueba')
@@ -939,7 +1350,8 @@ class InterfazSprint2Tests(unittest.TestCase):
                 app._actualizar_panel()
                 self.assertEqual(app._nav_items[app.frame_config].cget('state'), 'normal')
                 self.assertNotIn('disabled', app.btn_ejecutar.state())
-                self.assertIn('Revisa las equivalencias', app.lbl_aviso_inicio.cget('text'))
+                self.assertEqual(app.lbl_estado.cget('text'), 'Listo para iniciar.')
+                self.assertEqual(app.btn_revisar_conexion.winfo_manager(), '')
 
                 app._navegar(app.frame_config)
                 app._continuar_a_migracion()
@@ -1011,8 +1423,9 @@ class InterfazSprint2Tests(unittest.TestCase):
                 self.assertEqual(app.btn_otra_migracion.winfo_manager(), '')
                 self.assertEqual(app.progress['value'], 0)
                 self.assertEqual(app.var_limite.get(), '2')
-                self.assertIn('Guardadas en este lote: 0', app.lbl_stats.cget('text'))
-                self.assertIn('puedes cambiarlo aquí', app.lbl_limite_instruccion.cget('text'))
+                self.assertEqual(
+                    app.estadisticas_migracion['guardadas'].cget('text'), '0',
+                )
                 with patch('gui_app.messagebox.askyesno', return_value=True) as confirmar, \
                         patch('gui_app.AccessReader', return_value=lector), \
                         patch('gui_app.threading.Thread', side_effect=hilo_en_prueba), \

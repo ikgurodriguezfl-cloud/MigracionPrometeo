@@ -18,9 +18,8 @@ from marc_converter import MarcConverter
 from validacion_marc import ERROR as ERROR_MARC, Incidencia, cargar_framework, inspeccionar_copias, validar_ficha
 from exportacion_marc import exportar_lote
 from mysql_writer import MySQLWriter
-from lotes import ETAPAS, HistorialLotes, acciones_lote, ahora
+from lotes import ESTADOS, ETAPAS, HistorialLotes, acciones_lote, ahora
 from panel_lotes import PanelLotes
-from koha_results_view import VistaResultadosKoha
 from permissions import (
     requerir_permiso, AccesoDenegado, tiene_permiso, motivo_bloqueo_correccion,
 )
@@ -35,10 +34,10 @@ from ui_kit import (
     TEXTO_ROL_NOCHE, FONDO_CAMPO_TEXTO, PRIMARIO_DESHABILITADO,
     ERROR_HOVER, ERROR_PRESIONADO,
     BORDE, BORDE_ENFOQUE, EXITO, EXITO_SUAVE, ADVERTENCIA, ADVERTENCIA_SUAVE,
-    ERROR, ERROR_SOLIDO, ERROR_SUAVE, INFO, INFO_SUAVE,
+    ERROR, ERROR_SOLIDO, ERROR_SUAVE,
     PERFIL_CONTRASTE_ACTUAL,
     FUENTE, FUENTE_MONO,
-    TAM_TITULO_PAGINA, TAM_SUBTITULO_PAGINA, TAM_TARJETA_TITULO,
+    TAM_TITULO_PAGINA, TAM_TARJETA_TITULO,
     TAM_CAMPO_ETIQUETA, TAM_CAMPO_ENTRADA, TAM_CUERPO, TAM_BOTON,
     TAM_TABLA_ENCABEZADO, TAM_TABLA_CUERPO, TAM_METRICA_VALOR, TAM_METRICA_ETIQUETA,
     ESPACIO_XS, ESPACIO_S, ESPACIO_M, ESPACIO_L, ESPACIO_XL,
@@ -134,6 +133,7 @@ class MigracionApp:
         self._lote_reprocesar_id = None
         self._validacion_access = None
         self._eventos_ui = Queue()
+        self._registro_log = []
         self._cerrando = False
 
         self._crear_interfaz()
@@ -181,7 +181,7 @@ class MigracionApp:
             side='left', padx=(0, ESPACIO_S),
         )
         ttk.Label(
-            cuenta, text='ROL', style='HeroMeta.TLabel',
+            cuenta, text='Rol', style='HeroMeta.TLabel',
         ).pack(side='left', padx=(0, ESPACIO_XS))
         ttk.Label(
             cuenta, text=self.perfil_usuario, style='HeroRole.TLabel',
@@ -221,25 +221,7 @@ class MigracionApp:
         self.frame_conexion = ttk.Frame(self.page_container, style='App.TFrame')
         self.frame_config = ttk.Frame(self.page_container, style='App.TFrame')
         self.frame_migracion = ttk.Frame(self.page_container, style='App.TFrame')
-        self.frame_log = ttk.Frame(self.page_container, style='App.TFrame')
         self.frame_usuarios = ttk.Frame(self.page_container, style='App.TFrame')
-        self.frame_koha = VistaResultadosKoha(
-            self.page_container,
-            get_mysql_config=lambda: {
-                **self._destino_actual(),
-                'user': self.entry_user.get(),
-                'password': self.entry_pass.get(),
-                'charset': 'utf8mb4',
-            },
-            get_usuario=self._usuario_actual,
-            get_lote_activo=lambda: self._lote_actual_id,
-            get_lote_obj=self.historial_lotes.obtener,
-            get_lista_lotes=lambda: self.historial_lotes.listar(resumen=True),
-            on_registrar_evento=lambda lid, ev: (
-                self.historial_lotes.actualizar(lid, evento=ev),
-                self._actualizar_panel(),
-            ),
-        )
 
         self.panel_lotes = PanelLotes(
             self.page_container, listar=lambda: self.historial_lotes.listar(resumen=True),
@@ -263,8 +245,6 @@ class MigracionApp:
             self.frame_conexion,
             self.frame_config,
             self.frame_migracion,
-            self.frame_koha,
-            self.frame_log,
             self.frame_usuarios,
         )
         for pagina in self.paginas:
@@ -278,9 +258,7 @@ class MigracionApp:
             ('Conexión', self.frame_conexion, None),
             ('Preparación', self.frame_config, None),
             ('Migración', self.frame_migracion, None),
-            ('Actividad', self.frame_log, None),
             ('Usuarios', self.frame_usuarios, None),
-            ('Resultados de importación', self.frame_koha, 'check'),
         )
         for texto, pantalla, icono in navegacion:
             if self._pagina_autorizada(pantalla):
@@ -291,7 +269,6 @@ class MigracionApp:
         self._crear_pestana_conexion()
         self._crear_pestana_migracion()
         self._crear_pestana_config()
-        self._crear_pestana_log()
         self._crear_pestana_usuarios()
         for variable in (self.entry_host, self.entry_port, self.entry_user, self.entry_pass, self.entry_db):
             variable.trace_add('write', self._cambio_configuracion_mysql)
@@ -313,9 +290,7 @@ class MigracionApp:
             'Preparación': 'settings',
             'Configuración': 'settings',
             'Migración': 'play',
-            'Actividad': 'activity',
             'Usuarios': 'users',
-            'Resultados de importación': 'check',
         }.get(texto, 'file')
         simbolo = crear_icono(
             elemento, icono, color=TEXTO_NAVEGACION_APAGADA,
@@ -391,6 +366,12 @@ class MigracionApp:
                          font=(FUENTE, TAM_TARJETA_TITULO, 'bold'))
         estilo.configure('CardMetric.TLabel', background=SUPERFICIE, foreground=TEXTO_PRIMARIO,
                          font=(FUENTE, 11, 'bold'))
+        estilo.configure('Info.TLabel', background=PRIMARIO_SUAVE, foreground=TEXTO_PRIMARIO,
+                         font=(FUENTE, TAM_CUERPO, 'bold'),
+                         padding=(ESPACIO_S, ESPACIO_XS))
+        estilo.configure('InfoBody.TLabel', background=PRIMARIO_SUAVE, foreground=TEXTO,
+                         font=(FUENTE, TAM_CUERPO),
+                         padding=(ESPACIO_S, ESPACIO_XS))
         estilo.configure('Hero.TFrame', background=NOCHE)
         estilo.configure('HeroHint.TLabel', background=NOCHE, foreground=TEXTO_SOBRE_NOCHE,
                          font=(FUENTE, TAM_CUERPO))
@@ -411,9 +392,20 @@ class MigracionApp:
         estilo.configure('AppTitle.TLabel', background=FONDO, foreground=TEXTO,
                          font=(FUENTE, TAM_TITULO_PAGINA, 'bold'))
         estilo.configure('PageTitle.TLabel', background=FONDO, foreground=TEXTO,
-                         font=(FUENTE, TAM_TITULO_PAGINA, 'bold'))
-        estilo.configure('PageSubtitle.TLabel', background=FONDO, foreground=TEXTO_SECUNDARIO,
-                         font=(FUENTE, TAM_SUBTITULO_PAGINA))
+                         font=(FUENTE, TAM_TITULO_PAGINA + 6, 'bold'))
+        estilo.configure('MigrationHint.TLabel', background=SUPERFICIE,
+                         foreground=TEXTO_MUTADO, font=(FUENTE, TAM_CUERPO))
+        estilo.configure('MigrationStats.TFrame', background=FONDO)
+        estilo.configure('MigrationMetricLabel.TLabel', background=FONDO,
+                         foreground=TEXTO_SECUNDARIO,
+                         font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'))
+        estilo.configure('MigrationPercent.TLabel', background=PRIMARIO_SUAVE,
+                         foreground=PRIMARIO,
+                         font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'),
+                         padding=(ESPACIO_M, ESPACIO_XS))
+        estilo.configure('Migration.Horizontal.TProgressbar',
+                         troughcolor=BORDE, background=PRIMARIO,
+                         thickness=10, borderwidth=0)
         estilo.configure('TEntry', fieldbackground=SUPERFICIE, foreground=TEXTO,
                          bordercolor=BORDE, lightcolor=BORDE_ENFOQUE, darkcolor=BORDE_ENFOQUE,
                          padding=(9, 7), font=(FUENTE, TAM_CAMPO_ENTRADA))
@@ -500,14 +492,12 @@ class MigracionApp:
                 'Tu perfil no tiene permiso para abrir esta sección.',
             )
             return
-        if pantalla is self.frame_koha:
-            self.frame_koha.sincronizar_lote_activo()
         self.pagina_actual = pantalla
         pantalla.tkraise()
         self._actualizar_navegacion_secuencial()
 
     def _pagina_autorizada(self, pantalla):
-        if pantalla in (self.panel_lotes, self.frame_koha):
+        if pantalla is self.panel_lotes:
          return self.perfil_usuario in (
            'Ejecucion', 'Revision', 'Aprobacion', 'Administracion',
                   )
@@ -516,7 +506,6 @@ class MigracionApp:
             self.frame_conexion: 'validar_access',
             self.frame_config: 'editar_configuracion',
             self.frame_migracion: 'iniciar_conversion',
-            self.frame_log: 'ver_actividad',
             self.frame_usuarios: 'gestionar_usuarios',
         }
         permiso = permiso_por_pagina.get(pantalla)
@@ -535,6 +524,13 @@ class MigracionApp:
 
     def _cambio_configuracion_mysql(self, *_):
         self._mysql_validado = False
+        if hasattr(self, 'lbl_conteo_mysql'):
+            self._establecer_estado_conexion(
+                self.marco_estado_mysql, self.icono_estado_mysql,
+                self.lbl_conteo_mysql,
+                'Cambios sin comprobar. Vuelve a probar la conexión.',
+                'pendiente',
+            )
         self._actualizar_panel()
 
     def _actualizar_navegacion_secuencial(self):
@@ -552,9 +548,7 @@ class MigracionApp:
                 and not self.migracion_en_curso
             ),
             self.frame_migracion: self._pagina_autorizada(self.frame_migracion),
-            self.frame_log: self._pagina_autorizada(self.frame_log),
             self.frame_usuarios: self._pagina_autorizada(self.frame_usuarios),
-            self.frame_koha: self._pagina_autorizada(self.frame_koha),
         }
         if not disponible.get(actual, False):
             actual = (
@@ -624,6 +618,43 @@ class MigracionApp:
         if widget.edit_modified():
             widget.edit_modified(False)
             self._configuracion_modificada()
+            self._actualizar_estado_mapeos()
+
+    def _actualizar_estado_mapeos(self):
+        if not hasattr(self, 'lbl_estado_mapeo_sucursales'):
+            return
+        indicadores = (
+            (
+                self.txt_mapeo, self.lbl_estado_mapeo_sucursales,
+                'sucursales', 'regla', 'reglas', {},
+            ),
+            (
+                self.txt_status, self.lbl_estado_mapeo_ejemplares,
+                'estados', 'estado', 'estados',
+                self.marc_converter.mapping_defaults(),
+            ),
+        )
+        for editor, indicador, nombre, singular, plural, default in indicadores:
+            try:
+                mapeo = self._parsear_json_texto(
+                    editor.get('1.0', tk.END), default,
+                )
+                self._validar_mapeo_runtime(mapeo, nombre)
+            except ValueError:
+                texto = 'JSON no válido'
+                color, fondo = ERROR, ERROR_SUAVE
+            else:
+                cantidad = len(mapeo)
+                if cantidad:
+                    unidad = singular if cantidad == 1 else plural
+                    texto = f'✓ {cantidad} {unidad}'
+                    color, fondo = EXITO, EXITO_SUAVE
+                else:
+                    texto = 'Sin equivalencias'
+                    color, fondo = TEXTO_MUTADO, SUPERFICIE_ALT
+            indicador.configure(
+                text=texto, foreground=color, background=fondo,
+            )
 
     def _campo(self, parent, fila, col, texto, valor, ancho=30, show=None):
         ttk.Label(parent, text=texto, style='Field.TLabel').grid(
@@ -634,32 +665,29 @@ class MigracionApp:
         entry.grid(row=fila, column=col*2+1, sticky='ew', padx=(0, 14), pady=7)
         return var
 
-    def _encabezado_pagina(self, parent, titulo, descripcion, icono='file'):
+    def _encabezado_pagina(self, parent, titulo, icono='file'):
         return encabezado_pagina(
-            parent, titulo, descripcion, icono=icono,
+            parent, titulo, icono=icono,
         )
 
     def _crear_pestana_conexion(self):
         f = self.frame_conexion
         f.configure(padding=(ESPACIO_L, ESPACIO_M, ESPACIO_L, ESPACIO_XL))
         self._encabezado_pagina(
-            f, 'Conecta tus datos',
-            'Elige el archivo del catálogo y comprueba dónde se guardará la información.',
-            icono='connect',
+            f, 'Conecta tus datos', icono='connect',
         )
         tarjetas = ttk.Frame(f, style='App.TFrame')
         tarjetas.pack(fill='both', expand=True)
         tarjetas.columnconfigure(0, weight=1, uniform='conexion')
         tarjetas.columnconfigure(1, weight=1, uniform='conexion')
 
-        lbl_access = seccion_tarjeta(tarjetas, '01 · ARCHIVO DEL CATÁLOGO')
+        lbl_access = seccion_tarjeta(tarjetas, '1. Archivo de origen')
         lbl_access.grid(row=0, column=0, sticky='nsew', padx=(0, ESPACIO_S))
         lbl_access.columnconfigure(0, weight=1)
-
         self.var_access_path = tk.StringVar(value=self.config.get('access', {}).get('path', ''))
         self.var_access_path.trace_add('write', lambda *_: self._actualizar_info_access())
         fila_archivo = ttk.Frame(lbl_access, style='Tarjeta.TFrame')
-        fila_archivo.pack(fill='x', pady=(ESPACIO_S, ESPACIO_M))
+        fila_archivo.pack(fill='x', pady=(0, ESPACIO_S))
         fila_archivo.columnconfigure(0, weight=1)
         ttk.Entry(fila_archivo, textvariable=self.var_access_path).grid(
             row=0, column=0, sticky='ew', padx=(0, ESPACIO_S)
@@ -670,149 +698,360 @@ class MigracionApp:
         ).grid(
             row=0, column=1,
         )
-        ttk.Label(
-            lbl_access, text='El archivo original no se modificará.',
-            style='CardHint.TLabel',
-        ).pack(anchor='w', pady=(0, ESPACIO_M))
         self.lbl_info_access = ttk.Label(
-            lbl_access, text='Archivo elegido: --', anchor='w',
-            style='CardBody.TLabel', wraplength=430,
+            lbl_access, text='Selecciona un archivo .mdb o .accdb.',
+            anchor='w', style='CardBody.TLabel', wraplength=550,
         )
-        self.lbl_info_access.pack(fill='x', pady=(0, ESPACIO_M))
-        self.lbl_conteo_access = ttk.Label(
-            lbl_access, text='Fichas encontradas: pendientes de revisar',
-            style='CardMetric.TLabel',
+        self.lbl_info_access.pack(fill='x', pady=(0, ESPACIO_S))
+        self.marco_estado_access = tk.Frame(
+            lbl_access, background=SUPERFICIE_ALT,
+            padx=ESPACIO_S, pady=ESPACIO_XS,
         )
-        self.lbl_conteo_access.pack(anchor='w', pady=(0, ESPACIO_M))
-        ttk.Button(
-            lbl_access, text='Revisar archivo', style='Primary.TButton',
+        self.marco_estado_access.pack(fill='x', pady=(0, ESPACIO_S))
+        self.icono_estado_access = crear_icono(
+            self.marco_estado_access, 'file', color=TEXTO_SECUNDARIO,
+            size=18, fondo=SUPERFICIE_ALT,
+        )
+        self.icono_estado_access.pack(side='left', padx=(0, ESPACIO_S))
+        self.lbl_conteo_access = tk.Label(
+            self.marco_estado_access, text='Pendiente de revisión.',
+            background=SUPERFICIE_ALT, foreground=TEXTO_SECUNDARIO,
+            font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'), anchor='w',
+        )
+        self.lbl_conteo_access.pack(side='left', fill='x', expand=True)
+        nota_solo_lectura = ttk.Frame(lbl_access, style='Tarjeta.TFrame')
+        nota_solo_lectura.pack(fill='x', pady=(0, ESPACIO_S))
+        crear_icono(
+            nota_solo_lectura, 'lock', color=TEXTO_MUTADO,
+            size=15, fondo=SUPERFICIE,
+        ).pack(side='left', padx=(0, ESPACIO_XS))
+        ttk.Label(
+            nota_solo_lectura, text='El archivo se abre en modo de solo lectura.',
+            style='CardHint.TLabel',
+        ).pack(side='left')
+        acciones_access = ttk.Frame(lbl_access, style='Tarjeta.TFrame')
+        acciones_access.pack(fill='x')
+        crear_icono(
+            acciones_access, 'check', color=PRIMARIO,
+            size=17, fondo=SUPERFICIE,
+        ).pack(side='left', padx=(0, ESPACIO_XS))
+        self.btn_revisar_access = ttk.Button(
+            acciones_access, text='Validar archivo', style='Primary.TButton',
             command=self._probar_access,
-        ).pack(anchor='w', pady=(0, ESPACIO_S))
+        )
+        self.btn_revisar_access.pack(side='left')
         self._actualizar_info_access()
 
-        lbl_mysql = seccion_tarjeta(tarjetas, '02 · LUGAR DONDE SE GUARDARÁN')
+        lbl_mysql = seccion_tarjeta(tarjetas, '2. Base de datos de destino')
         lbl_mysql.grid(row=0, column=1, sticky='nsew', padx=(ESPACIO_S, 0))
         lbl_mysql.columnconfigure(1, weight=1)
         lbl_mysql.columnconfigure(3, weight=1)
-
-        self.entry_host = self._campo(lbl_mysql, 0, 0, 'Dirección', self.config.get('mysql', {}).get('host', 'localhost'))
-        self.entry_port = self._campo(lbl_mysql, 0, 1, 'Puerto de conexión', str(self.config.get('mysql', {}).get('port', 3306)), ancho=8)
-        self.entry_user = self._campo(lbl_mysql, 1, 0, 'Usuario', self.config.get('mysql', {}).get('user', 'root'))
-        self.entry_pass = self._campo(lbl_mysql, 1, 1, 'Contraseña', self.config.get('mysql', {}).get('password', ''), show='*')
-        self.entry_db = self._campo(lbl_mysql, 2, 0, 'Catálogo de destino', self.config.get('mysql', {}).get('database', 'prometeo_marc'))
         ttk.Label(
             lbl_mysql,
-            text='Aunque borres la lista de lotes, las fichas guardadas se conservan.',
+            text='Indica dónde se guardarán los registros.',
             style='CardHint.TLabel',
-        ).grid(row=3, column=0, columnspan=4, sticky='w', padx=4, pady=(ESPACIO_S, ESPACIO_M))
-        ttk.Button(
+        ).grid(row=0, column=0, columnspan=4, sticky='w', padx=4, pady=(0, ESPACIO_XS))
+
+        self.entry_host = self._campo(lbl_mysql, 1, 0, 'Servidor', self.config.get('mysql', {}).get('host', 'localhost'))
+        self.entry_port = self._campo(lbl_mysql, 1, 1, 'Puerto', str(self.config.get('mysql', {}).get('port', 3306)), ancho=8)
+        self.entry_user = self._campo(lbl_mysql, 2, 0, 'Usuario', self.config.get('mysql', {}).get('user', 'root'))
+        ttk.Label(lbl_mysql, text='Contraseña', style='Field.TLabel').grid(
+            row=2, column=2, sticky='w', padx=(4, 8), pady=7,
+        )
+        self.entry_pass = tk.StringVar(
+            value=self.config.get('mysql', {}).get('password', ''),
+        )
+        self.entry_pass_widget = ttk.Entry(
+            lbl_mysql, textvariable=self.entry_pass, show='*',
+        )
+        self.entry_pass_widget.grid(
+            row=2, column=3, sticky='ew', padx=(0, 14), pady=7,
+        )
+        self.entry_db = self._campo(
+            lbl_mysql, 4, 0, 'Base de datos',
+            self.config.get('mysql', {}).get('database', 'prometeo_marc'),
+        )
+        self.var_mostrar_password_mysql = tk.BooleanVar(value=False)
+        self.chk_mostrar_password_mysql = ttk.Checkbutton(
+            lbl_mysql, text='Mostrar contraseña',
+            variable=self.var_mostrar_password_mysql,
+            command=lambda: self.entry_pass_widget.configure(
+                show='' if self.var_mostrar_password_mysql.get() else '*',
+            ),
+        )
+        self.chk_mostrar_password_mysql.grid(
+            row=3, column=2, columnspan=2, sticky='w', padx=4,
+        )
+        nota_destino = ttk.Frame(lbl_mysql, style='Tarjeta.TFrame')
+        nota_destino.grid(
+            row=5, column=0, columnspan=4, sticky='w',
+            padx=4, pady=(ESPACIO_S, ESPACIO_M),
+        )
+        crear_icono(
+            nota_destino, 'database', color=TEXTO_MUTADO,
+            size=15, fondo=SUPERFICIE,
+        ).pack(side='left', padx=(0, ESPACIO_XS))
+        ttk.Label(
+            nota_destino, text='Limpiar el historial no borra los registros del catálogo.',
+            style='CardHint.TLabel',
+        ).pack(side='left')
+        self.btn_comprobar_mysql = ttk.Button(
             lbl_mysql, text='Comprobar conexión', style='Secondary.TButton',
             command=self._probar_mysql,
-        ).grid(row=4, column=0, sticky='w', padx=4)
-        self.lbl_conteo_mysql = ttk.Label(
-            lbl_mysql, text='Esperando comprobación', style='CardMetric.TLabel',
         )
-        self.lbl_conteo_mysql.grid(row=4, column=1, columnspan=3, sticky='w', padx=10)
+        self.btn_comprobar_mysql.grid(
+            row=6, column=0, sticky='w', padx=4,
+        )
+        self.marco_estado_mysql = tk.Frame(
+            lbl_mysql, background=SUPERFICIE_ALT,
+            padx=ESPACIO_S, pady=ESPACIO_XS,
+        )
+        self.marco_estado_mysql.grid(
+            row=6, column=1, columnspan=3, sticky='ew', padx=ESPACIO_S,
+        )
+        self.icono_estado_mysql = crear_icono(
+            self.marco_estado_mysql, 'connect',
+            color=TEXTO_SECUNDARIO, size=18, fondo=SUPERFICIE_ALT,
+        )
+        self.icono_estado_mysql.pack(side='left', padx=(0, ESPACIO_S))
+        self.lbl_conteo_mysql = tk.Label(
+            self.marco_estado_mysql, text='Pendiente de comprobación.',
+            background=SUPERFICIE_ALT, foreground=TEXTO_SECUNDARIO,
+            font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'),
+            anchor='w', wraplength=430,
+        )
+        self.lbl_conteo_mysql.pack(side='left', fill='x', expand=True)
 
         acciones = ttk.Frame(f, style='App.TFrame')
         acciones.pack(fill='x', pady=(ESPACIO_M, 0))
         self.btn_siguiente_config = ttk.Button(
-            acciones, text='Siguiente: preparación  →', style='Primary.TButton',
+            acciones, text='Continuar a preparación  →', style='Primary.TButton',
             command=self._continuar_a_configuracion, state='disabled',
         )
         self.btn_siguiente_config.pack(anchor='e')
+
+    def _establecer_estado_conexion(self, marco, icono, etiqueta, texto, tipo):
+        colores = {
+            'pendiente': (SUPERFICIE_ALT, TEXTO_SECUNDARIO),
+            'comprobando': (PRIMARIO_SUAVE, TEXTO_PRIMARIO),
+            'correcto': (EXITO_SUAVE, EXITO),
+            'error': (ERROR_SUAVE, ERROR),
+        }
+        fondo, color = colores[tipo]
+        marco.configure(background=fondo)
+        etiqueta.configure(text=texto, background=fondo, foreground=color)
+        colorear_icono(icono, color, fondo=fondo)
 
     def _crear_pestana_migracion(self):
         f = self.frame_migracion
         f.configure(padding=(ESPACIO_L, ESPACIO_M, ESPACIO_L, ESPACIO_XL))
         self._encabezado_pagina(
-            f, 'Ejecuta la migración',
-            'El avance se guarda por lote. Al terminar podrás revisar los resultados y las fichas que necesiten atención.',
-            icono='play',
+            f, 'Inicia la migración', icono='play',
         )
 
-        lbl_opts = seccion_tarjeta(f, 'ALCANCE DEL PROCESO')
+        lbl_flujo = seccion_tarjeta(f, 'Flujo de migración')
+        lbl_flujo.pack(fill='x', pady=(0, ESPACIO_M))
+        flujo = ttk.Frame(lbl_flujo, style='Tarjeta.TFrame')
+        flujo.pack(fill='x')
+        flujo.columnconfigure((0, 2, 4), weight=1, uniform='pasos_migracion')
+        self._pasos_flujo_migracion = []
+        self._conectores_flujo_migracion = []
+        for indice, (nombre, detalle) in enumerate((
+            ('Configura', 'Define qué fichas procesar.'),
+            ('Ejecuta', 'Sigue el avance del proceso.'),
+            ('Revisa', 'Consulta el resultado del lote.'),
+        )):
+            paso = tk.Frame(
+                flujo, bg=SUPERFICIE_ALT, padx=ESPACIO_M, pady=ESPACIO_S,
+            )
+            paso.grid(
+                row=0, column=indice * 2, sticky='ew',
+                padx=(0 if indice == 0 else ESPACIO_XS, 0),
+            )
+            paso.columnconfigure(1, weight=1)
+            numero = tk.Label(
+                paso, text=str(indice + 1), background=SUPERFICIE_ALT,
+                foreground=TEXTO_SECUNDARIO,
+                font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'),
+                padx=ESPACIO_S, pady=ESPACIO_XS,
+            )
+            numero.grid(row=0, column=0, rowspan=2, sticky='w',
+                        padx=(0, ESPACIO_S))
+            etiqueta = tk.Label(
+                paso, text=nombre, background=SUPERFICIE_ALT,
+                foreground=TEXTO_SECUNDARIO,
+                font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'),
+                anchor='w',
+            )
+            etiqueta.grid(row=0, column=1, sticky='w')
+            detalle_paso = tk.Label(
+                paso, text=detalle, background=SUPERFICIE_ALT,
+                foreground=TEXTO_MUTADO, font=(FUENTE, TAM_CUERPO),
+                anchor='w',
+            )
+            detalle_paso.grid(row=1, column=1, sticky='w', pady=(ESPACIO_XS, 0))
+            self._pasos_flujo_migracion.append(
+                (paso, numero, etiqueta, detalle_paso),
+            )
+            if indice < 2:
+                conector = tk.Frame(
+                    flujo, background=BORDE, width=28, height=2,
+                )
+                conector.grid_propagate(False)
+                conector.grid(
+                    row=0, column=indice * 2 + 1, sticky='ew',
+                    padx=ESPACIO_S,
+                )
+                self._conectores_flujo_migracion.append(conector)
+
+        lbl_opts = seccion_tarjeta(f, 'Opciones de procesamiento')
         lbl_opts.pack(fill='x', pady=(0, ESPACIO_M))
         opciones_limite = ttk.Frame(lbl_opts, style='Tarjeta.TFrame')
         opciones_limite.pack(fill='x')
-        opciones_limite.columnconfigure(2, weight=1)
+        opciones_limite.columnconfigure((0, 2), weight=1, uniform='opciones_migracion')
+        alcance = ttk.Frame(opciones_limite, style='Tarjeta.TFrame')
+        alcance.grid(row=0, column=0, sticky='nw', padx=(0, ESPACIO_L))
+        tk.Frame(
+            opciones_limite, background=BORDE, width=1, height=56,
+            highlightthickness=0, borderwidth=0,
+        ).grid(row=0, column=1, sticky='ns', padx=ESPACIO_M)
+        ttk.Label(
+            alcance, text='Cantidad de fichas', style='Field.TLabel',
+        ).grid(row=0, column=0, columnspan=2, sticky='w', pady=(0, ESPACIO_S))
         self.var_limite = tk.StringVar(value='0')
-        ttk.Label(
-            opciones_limite, text='Cantidad de fichas', style='Field.TLabel',
-        ).grid(row=0, column=0, sticky='w', padx=(ESPACIO_XS, ESPACIO_S))
         ttk.Entry(
-            opciones_limite, textvariable=self.var_limite, width=12,
-        ).grid(row=0, column=1, sticky='w', padx=(0, ESPACIO_S))
+            alcance, textvariable=self.var_limite, width=8,
+        ).grid(row=1, column=0, sticky='w', padx=(0, ESPACIO_S))
         ttk.Label(
-            opciones_limite, text='0 = procesar todas las fichas del respaldo',
-            style='CardHint.TLabel',
-        ).grid(row=0, column=2, sticky='w')
+            alcance, text='0 = todas', style='MigrationHint.TLabel',
+        ).grid(row=1, column=1, sticky='w')
 
+        existentes = ttk.Frame(opciones_limite, style='Tarjeta.TFrame')
+        existentes.grid(row=0, column=2, sticky='nw')
+        ttk.Label(
+            existentes, text='Registros existentes', style='Field.TLabel',
+        ).pack(anchor='w', pady=(0, ESPACIO_S))
         self.var_saltar_existentes = tk.BooleanVar(value=True)
         ttk.Checkbutton(
-            opciones_limite, text='Omitir fichas que ya estén guardadas',
+            existentes, text='Omitir las ya guardadas',
             variable=self.var_saltar_existentes,
-        ).grid(row=1, column=0, columnspan=3, sticky='w', pady=(ESPACIO_S, 0))
+        ).pack(anchor='w')
         self.lbl_existentes_instruccion = ttk.Label(
-            opciones_limite,
-            text='Si la desmarcas, se actualizará el MARC y se agregarán ejemplares faltantes; los existentes se conservarán.',
-            style='CardHint.TLabel', wraplength=850,
+            existentes,
+            text='Al desactivarla: actualiza MARC y agrega faltantes sin borrar ejemplares.',
+            style='MigrationHint.TLabel',
+            wraplength=620,
         )
-        self.lbl_existentes_instruccion.grid(
-            row=2, column=0, columnspan=3, sticky='w', pady=(ESPACIO_XS, 0),
+        self.lbl_existentes_instruccion.pack(
+            anchor='w', pady=(ESPACIO_XS, 0),
         )
-        self.lbl_limite_instruccion = ttk.Label(
-            opciones_limite,
-            text='Revisa el límite antes de iniciar; puedes cambiarlo aquí.',
-            style='CardHint.TLabel',
-        )
-        self.lbl_limite_instruccion.grid(
-            row=3, column=0, columnspan=3, sticky='w', pady=(ESPACIO_XS, 0),
-        )
-        self.lbl_aviso_inicio = ttk.Label(
-            f, text='', style='CardHint.TLabel', wraplength=850,
-        )
-        self.lbl_aviso_inicio.pack(fill='x', pady=(0, ESPACIO_M))
 
-        lbl_prog = seccion_tarjeta(f, 'ESTADO DE LA EJECUCIÓN')
+        lbl_prog = seccion_tarjeta(f, 'Progreso')
         lbl_prog.pack(fill='both', expand=True)
         lbl_prog.columnconfigure(0, weight=1)
-        ttk.Label(
-            lbl_prog, text='Migración de las fichas del catálogo',
-            style='CardTitle.TLabel',
-        ).grid(row=0, column=0, sticky='w', pady=(0, ESPACIO_XS))
-        ttk.Label(
-            lbl_prog, text='Puedes detener el proceso de forma segura; se conservarán las fichas ya guardadas.',
-            style='CardHint.TLabel',
-        ).grid(row=1, column=0, sticky='w', pady=(0, ESPACIO_M))
-
-        self.progress = ttk.Progressbar(lbl_prog, orient='horizontal', mode='determinate')
-        self.progress.grid(row=2, column=0, sticky='ew', pady=(0, ESPACIO_M))
-
-        self.lbl_estado = ttk.Label(lbl_prog, text='Listo para iniciar.', style='CardMetric.TLabel')
-        self.lbl_estado.grid(row=3, column=0, sticky='w', pady=(0, ESPACIO_S))
-
-        self.lbl_stats = ttk.Label(
-            lbl_prog,
-            text='Guardadas en este lote: 0  ·  Ya estaban guardadas: 0  ·  Con error: 0',
-            wraplength=850,
+        lbl_prog.columnconfigure(1, weight=0)
+        estado_progreso = tk.Frame(
+            lbl_prog, background=PRIMARIO_SUAVE,
+            padx=ESPACIO_M, pady=ESPACIO_S,
         )
-        self.lbl_stats.grid(row=4, column=0, sticky='w')
+        self.marco_estado_progreso = estado_progreso
+        estado_progreso.grid(row=0, column=0, columnspan=2, sticky='ew',
+                             pady=(0, ESPACIO_M))
+        estado_progreso.columnconfigure(1, weight=1)
+        self.icono_estado_migracion = crear_icono(
+            estado_progreso, 'activity', color=PRIMARIO,
+            size=20, fondo=PRIMARIO_SUAVE,
+        )
+        self.icono_estado_migracion.grid(
+            row=0, column=0, sticky='w', padx=(0, ESPACIO_S),
+        )
+        self.lbl_estado = tk.Label(
+            estado_progreso, text='Listo para iniciar.',
+            background=PRIMARIO_SUAVE, foreground=TEXTO_PRIMARIO,
+            font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'), anchor='w',
+        )
+        self.lbl_estado.grid(row=0, column=1, sticky='ew')
+        self.btn_revisar_conexion = ttk.Button(
+            estado_progreso, text='Ir a Conexión',
+            style='Secondary.TButton',
+            command=lambda: self._navegar(self.frame_conexion),
+        )
+        self.btn_revisar_conexion.grid(row=0, column=2, sticky='e',
+                                       padx=(ESPACIO_S, 0))
+        self.btn_revisar_conexion.grid_remove()
+
+        self.progress = ttk.Progressbar(
+            lbl_prog, orient='horizontal', mode='determinate',
+            style='Migration.Horizontal.TProgressbar',
+        )
+        self.progress.grid(row=1, column=0, sticky='ew', pady=(0, ESPACIO_M))
+        self.lbl_porcentaje = ttk.Label(
+            lbl_prog, text='0 %', style='MigrationPercent.TLabel',
+        )
+        self.lbl_porcentaje.grid(row=1, column=1, sticky='e', padx=(ESPACIO_S, 0),
+                                 pady=(0, ESPACIO_M))
+
+        resumen_migracion = ttk.Frame(
+            lbl_prog, style='MigrationStats.TFrame',
+            padding=(ESPACIO_S, 0),
+        )
+        resumen_migracion.grid(row=2, column=0, columnspan=2, sticky='ew')
+        for indice in (0, 2, 4, 6, 8):
+            resumen_migracion.columnconfigure(indice, weight=1, uniform='resumen_migracion')
+        self.estadisticas_migracion = {}
+        estilo = ttk.Style(self.root)
+        for indice, (clave, titulo, icono, color) in enumerate((
+            ('guardadas', 'Guardadas', 'check', EXITO),
+            ('omitidas', 'Omitidas', 'refresh', TEXTO_SECUNDARIO),
+            ('errores', 'Errores', 'activity', ERROR),
+            ('correcciones', 'Por corregir', 'settings', ADVERTENCIA),
+            ('ejemplares', 'Ejemplares', 'database', PRIMARIO),
+        )):
+            columna = indice * 2
+            if indice:
+                ttk.Separator(
+                    resumen_migracion, orient='vertical',
+                ).grid(row=0, column=columna - 1, sticky='ns', pady=ESPACIO_S)
+            metrica = ttk.Frame(resumen_migracion, style='MigrationStats.TFrame')
+            metrica.grid(
+                row=0, column=columna, sticky='ew',
+                padx=(0 if indice == 0 else ESPACIO_S, ESPACIO_S),
+                pady=ESPACIO_S,
+            )
+            metrica.columnconfigure(1, weight=1)
+            crear_icono(
+                metrica, icono, color=color, size=20, fondo=FONDO,
+            ).grid(row=0, column=0, rowspan=2, sticky='w', padx=(0, ESPACIO_XS))
+            ttk.Label(
+                metrica, text=titulo, style='MigrationMetricLabel.TLabel',
+            ).grid(row=0, column=1, sticky='w')
+            estilo.configure(
+                f'MigrationMetricValue.{clave}.TLabel',
+                background=FONDO, foreground=color,
+                font=(FUENTE, TAM_METRICA_VALOR + 2, 'bold'),
+            )
+            valor = ttk.Label(
+                metrica, text='0',
+                style=f'MigrationMetricValue.{clave}.TLabel',
+            )
+            valor.grid(row=1, column=1, sticky='w', pady=(ESPACIO_XS, 0))
+            self.estadisticas_migracion[clave] = valor
+
         btn_frame = ttk.Frame(lbl_prog, style='App.TFrame')
-        btn_frame.grid(row=6, column=0, sticky='ew', pady=(ESPACIO_S, 0))
+        btn_frame.grid(row=4, column=0, sticky='ew', pady=(ESPACIO_M, 0))
         self.btn_ejecutar = ttk.Button(
             btn_frame, text='Iniciar migración', style='Primary.TButton',
             command=self._iniciar_migracion,
         )
-        self.btn_ejecutar.pack(side='left', padx=(0, ESPACIO_S))
+        self.btn_ejecutar.pack(side='right', padx=(ESPACIO_S, 0))
         self.btn_detener = ttk.Button(
-            btn_frame, text='Detener con seguridad', style='Secondary.TButton',
+            btn_frame, text='Detener', style='Secondary.TButton',
             command=self._solicitar_detencion, state='disabled',
         )
         self.btn_detener.pack(side='left', padx=(0, ESPACIO_S))
 
         self.acciones_fin_migracion = ttk.Frame(lbl_prog, style='App.TFrame')
-        self.acciones_fin_migracion.grid(row=5, column=0, sticky='ew', pady=(ESPACIO_S, 0))
+        self.acciones_fin_migracion.grid(row=3, column=0, sticky='ew', pady=(ESPACIO_M, 0))
         self.lbl_resultado_migracion = ttk.Label(
             self.acciones_fin_migracion, style='CardHint.TLabel', wraplength=760,
         )
@@ -831,26 +1070,79 @@ class MigracionApp:
         )
         self.acciones_fin_migracion.grid_remove()
 
+    def _actualizar_flujo_migracion(self, paso_actual):
+        for indice, (paso, numero, etiqueta, detalle) in enumerate(
+            self._pasos_flujo_migracion,
+        ):
+            if indice == paso_actual:
+                fondo, color = PRIMARIO_SUAVE, TEXTO_PRIMARIO
+                fondo_numero, color_numero = PRIMARIO, TEXTO_INVERSO
+                texto_numero = str(indice + 1)
+            elif indice < paso_actual:
+                fondo, color = EXITO_SUAVE, EXITO
+                fondo_numero, color_numero = EXITO, TEXTO_INVERSO
+                texto_numero = '✓'
+            else:
+                fondo, color = SUPERFICIE_ALT, TEXTO_SECUNDARIO
+                fondo_numero, color_numero = SUPERFICIE_ALT, TEXTO_SECUNDARIO
+                texto_numero = str(indice + 1)
+            paso.configure(bg=fondo)
+            etiqueta.configure(background=fondo, foreground=color)
+            detalle.configure(background=fondo)
+            numero.configure(
+                text=texto_numero, background=fondo_numero,
+                foreground=color_numero,
+            )
+        for indice, conector in enumerate(self._conectores_flujo_migracion):
+            conector.configure(
+                background=EXITO if indice < paso_actual else BORDE,
+            )
+
     def _crear_pestana_config(self):
         f = self.frame_config
         f.configure(padding=(ESPACIO_L, ESPACIO_M, ESPACIO_L, ESPACIO_XL))
         self._encabezado_pagina(
-            f, 'Prepara los datos',
-            'Relaciona las bibliotecas y los estados del archivo con las opciones del catálogo de destino.',
-            icono='settings',
+            f, 'Prepara los datos', icono='settings',
         )
         tarjetas = ttk.Frame(f, style='App.TFrame')
         tarjetas.pack(fill='both', expand=True)
         tarjetas.columnconfigure(0, weight=1, uniform='mapeos')
         tarjetas.columnconfigure(1, weight=1, uniform='mapeos')
 
-        lbl_map = seccion_tarjeta(tarjetas, 'BIBLIOTECAS Y SUCURSALES')
+        def guia_equivalencia(parent, origen, destino, ejemplo, icono):
+            guia = ttk.Frame(parent, style='Tarjeta.TFrame')
+            guia.pack(fill='x', pady=(0, ESPACIO_XS))
+            crear_icono(
+                guia, icono, color=TEXTO_PRIMARIO, size=18, fondo=SUPERFICIE,
+            ).pack(side='left', padx=(0, ESPACIO_XS))
+            ttk.Label(
+                guia, text=origen, style='Field.TLabel',
+            ).pack(side='left')
+            ttk.Label(
+                guia, text='→', style='CardMetric.TLabel',
+            ).pack(side='left', padx=ESPACIO_XS)
+            ttk.Label(
+                guia, text=destino, style='Field.TLabel',
+            ).pack(side='left')
+            indicador = tk.Label(
+                guia, text='', background=SUPERFICIE_ALT,
+                foreground=TEXTO_SECUNDARIO,
+                font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'),
+                padx=ESPACIO_S, pady=ESPACIO_XS,
+            )
+            indicador.pack(side='right')
+            ttk.Label(
+                parent, text=f'Ejemplo: {ejemplo}', style='CardHint.TLabel',
+            ).pack(anchor='w', pady=(0, ESPACIO_S))
+            return indicador
+
+        lbl_map = seccion_tarjeta(tarjetas, 'Sucursales')
         lbl_map.grid(row=0, column=0, sticky='nsew', padx=(0, ESPACIO_S))
         lbl_map.columnconfigure(0, weight=1)
-        ttk.Label(
-            lbl_map, text='Indica a qué sucursal corresponde cada biblioteca del archivo.',
-            style='CardHint.TLabel',
-        ).pack(anchor='w', pady=(0, ESPACIO_M))
+        self.lbl_estado_mapeo_sucursales = guia_equivalencia(
+            lbl_map, 'Código de biblioteca', 'Sucursal Koha',
+            '165 → ITT', 'database',
+        )
         txt_frame = ttk.Frame(lbl_map, style='Tarjeta.TFrame')
         txt_frame.pack(fill='both', expand=True)
         self.txt_mapeo = tk.Text(
@@ -870,13 +1162,13 @@ class MigracionApp:
         self.txt_mapeo.edit_modified(False)
         self.txt_mapeo.bind('<<Modified>>', self._texto_mapeo_modificado)
 
-        lbl_status = seccion_tarjeta(tarjetas, 'ESTADO DE LOS EJEMPLARES')
+        lbl_status = seccion_tarjeta(tarjetas, 'Estados de ejemplares')
         lbl_status.grid(row=0, column=1, sticky='nsew', padx=(ESPACIO_S, 0))
         lbl_status.columnconfigure(0, weight=1)
-        ttk.Label(
-            lbl_status, text='Relaciona cada valor de disponibilidad con el estado del ejemplar.',
-            style='CardHint.TLabel',
-        ).pack(anchor='w', pady=(0, ESPACIO_M))
+        self.lbl_estado_mapeo_ejemplares = guia_equivalencia(
+            lbl_status, 'Disponibilidad Access', 'Estado Koha',
+            '"0" → "available"', 'check',
+        )
         status_frame = ttk.Frame(lbl_status, style='Tarjeta.TFrame')
         status_frame.pack(fill='both', expand=True)
         self.txt_status = tk.Text(
@@ -894,9 +1186,15 @@ class MigracionApp:
         self.txt_status.insert('1.0', ejemplo_status)
         self.txt_status.edit_modified(False)
         self.txt_status.bind('<<Modified>>', self._texto_mapeo_modificado)
+        self._actualizar_estado_mapeos()
 
-        lbl_tipos = seccion_tarjeta(f, 'DATOS PREDETERMINADOS')
+        lbl_tipos = seccion_tarjeta(f, 'Valores predeterminados')
         lbl_tipos.pack(fill='x', pady=(ESPACIO_L, ESPACIO_M))
+        ttk.Label(
+            lbl_tipos,
+            text='Se usan cuando el archivo de origen no incluye estos datos.',
+            style='CardHint.TLabel',
+        ).pack(anchor='w', pady=(0, ESPACIO_S))
 
         grid_tipos = ttk.Frame(lbl_tipos, style='Tarjeta.TFrame')
         grid_tipos.pack(fill='x')
@@ -915,16 +1213,32 @@ class MigracionApp:
 
         fila_perfil = ttk.Frame(lbl_tipos, style='Tarjeta.TFrame')
         fila_perfil.pack(fill='x', pady=(ESPACIO_S, 0))
+        crear_icono(
+            fila_perfil, 'file', color=TEXTO_SECUNDARIO,
+            size=17, fondo=SUPERFICIE,
+        ).pack(side='left', padx=(0, ESPACIO_XS))
+        ttk.Label(
+            fila_perfil, text='Reglas MARC', style='Field.TLabel',
+        ).pack(side='left', padx=(0, ESPACIO_XS))
         self.nombre_framework = ttk.Label(fila_perfil, style='CardHint.TLabel')
         self.nombre_framework.pack(side='left')
         self._mostrar_framework()
-        ttk.Label(fila_perfil, text='Edición de clasificación', style='CardHint.TLabel').pack(side='left', padx=12)
+        crear_icono(
+            fila_perfil, 'chart', color=TEXTO_SECUNDARIO,
+            size=17, fondo=SUPERFICIE,
+        ).pack(side='left', padx=(ESPACIO_L, ESPACIO_XS))
+        ttk.Label(
+            fila_perfil, text='Edición Dewey', style='Field.TLabel',
+        ).pack(side='left', padx=(0, ESPACIO_XS))
         self.edicion_dewey = tk.StringVar(value=next(
             (nombre for nombre, codigo in self.ediciones_dewey.items() if codigo == self.config.get('edicion_dewey')), 'Sin confirmar'))
         selector = ttk.Combobox(fila_perfil, textvariable=self.edicion_dewey, values=list(self.ediciones_dewey), state='readonly', width=14)
         selector.pack(side='left')
         selector.bind('<<ComboboxSelected>>', self._configuracion_modificada)
-        ttk.Button(fila_perfil, text='Cargar reglas desde archivo', command=self._seleccionar_framework).pack(side='right')
+        ttk.Button(
+            fila_perfil, text='Cargar reglas CSV', style='Secondary.TButton',
+            command=self._seleccionar_framework,
+        ).pack(side='right')
 
         acciones = ttk.Frame(f, style='App.TFrame')
         acciones.pack(fill='x', pady=(ESPACIO_M, 0))
@@ -941,33 +1255,6 @@ class MigracionApp:
             command=self._continuar_a_migracion, state='disabled',
         )
         self.btn_siguiente_migracion.pack(side='right')
-
-    def _crear_pestana_log(self):
-        f = self.frame_log
-        f.configure(padding=(ESPACIO_L, ESPACIO_M, ESPACIO_L, ESPACIO_XL))
-        self._encabezado_pagina(
-            f, 'Actividad del sistema',
-            'Mensajes de validación, avance e incidencias registrados durante la sesión.',
-            icono='activity',
-        )
-        contenedor = tarjeta(f, padding=(ESPACIO_M, ESPACIO_M))
-        contenedor.pack(fill='both', expand=True)
-        contenedor.columnconfigure(0, weight=1)
-        contenedor.rowconfigure(0, weight=1)
-        self.txt_log = tk.Text(
-            contenedor, wrap='word', width=100, height=25,
-            font=(FUENTE_MONO, 9), bg=FONDO_CAMPO_TEXTO, fg=TEXTO,
-            insertbackground=TEXTO_PRIMARIO, relief='flat',
-            padx=12, pady=ESPACIO_M,
-        )
-        self.txt_log.grid(row=0, column=0, sticky='nsew')
-        scroll_log = ttk.Scrollbar(contenedor, command=self.txt_log.yview)
-        scroll_log.grid(row=0, column=1, sticky='ns')
-        self.txt_log.configure(yscrollcommand=scroll_log.set)
-        ttk.Button(
-            f, text='Limpiar actividad', style='Quiet.TButton',
-            command=lambda: self.txt_log.delete('1.0', tk.END),
-        ).pack(anchor='e', pady=(ESPACIO_M, 0))
 
     def cargar_config(self) -> Dict:
         if os.path.exists(self.config_path):
@@ -1008,12 +1295,13 @@ class MigracionApp:
 
         self.txt_status.delete('1.0', tk.END)
         self.txt_status.insert('1.0', json.dumps(status_map, indent=2, ensure_ascii=False))
+        self._actualizar_estado_mapeos()
 
     def _framework_actual(self):
         return cargar_framework(getattr(self, 'ruta_framework', ''))
 
     def _mostrar_framework(self):
-        nombre = os.path.basename(self.ruta_framework) if self.ruta_framework else 'Perfil de migración del proyecto'
+        nombre = os.path.basename(self.ruta_framework) if self.ruta_framework else 'Reglas del proyecto'
         self.nombre_framework.configure(text=nombre)
 
     def _seleccionar_framework(self):
@@ -1102,8 +1390,7 @@ class MigracionApp:
         if threading.current_thread() is not threading.main_thread():
             self._eventos_ui.put((self.log, (mensaje,)))
             return
-        self.txt_log.insert(tk.END, mensaje + '\n')
-        self.txt_log.see(tk.END)
+        self._registro_log.append(mensaje)
 
     def _publicar_ui(self, funcion, *args):
         self._eventos_ui.put((funcion, args))
@@ -1224,6 +1511,10 @@ class MigracionApp:
         conexiones_listas = access_validado and self._mysql_validado
         preparado = conexiones_listas
         activo = self.migracion_en_curso or self._preparando_lote
+        paso_actual = (
+            2 if self._lote_resultado_id else 1 if activo else 0
+        )
+        self._actualizar_flujo_migracion(paso_actual)
         mostrar_inicio = bool(
             self._pagina_autorizada(self.frame_migracion)
             and not activo and not self._lote_resultado_id
@@ -1235,39 +1526,71 @@ class MigracionApp:
             and (lote is None or politica['iniciar'])
         )
         if mostrar_inicio:
-            self.btn_ejecutar.pack(side='left', padx=(0, ESPACIO_S))
+            self.btn_ejecutar.pack(side='right', padx=(ESPACIO_S, 0))
         else:
             self.btn_ejecutar.pack_forget()
         self.btn_ejecutar.configure(
             state='normal' if inicio_disponible else 'disabled',
         )
-        if activo or self._lote_resultado_id:
-            self.lbl_aviso_inicio.configure(text='')
+        mostrar_conexion = False
+        if activo:
+            color_estado = TEXTO_PRIMARIO
+            fondo_estado = PRIMARIO_SUAVE
+        elif self._lote_resultado_id:
+            colores_estado = (
+                COLORES_ESTADO_LOTE.get(lote.estado) if lote else None
+            )
+            color_estado = (
+                colores_estado['texto'] if colores_estado else TEXTO_PRIMARIO
+            )
+            fondo_estado = (
+                colores_estado['fondo'] if colores_estado else PRIMARIO_SUAVE
+            )
         elif self.historial_lotes.solo_lectura:
-            self.lbl_aviso_inicio.configure(
-                text='No se puede iniciar mientras el historial esté en modo de solo lectura.',
-            )
+            self.lbl_estado.configure(text='El historial está en solo lectura.')
+            color_estado, fondo_estado = ADVERTENCIA, ADVERTENCIA_SUAVE
         elif not access_validado:
-            self.lbl_aviso_inicio.configure(
-                text='Para iniciar, revisa el archivo en la sección Conexión.',
+            self.lbl_estado.configure(
+                text='Valida el archivo de origen para continuar.',
             )
+            color_estado, fondo_estado = TEXTO_PRIMARIO, PRIMARIO_SUAVE
+            mostrar_conexion = True
         elif not self._mysql_validado:
-            self.lbl_aviso_inicio.configure(
-                text='Comprueba la conexión al catálogo en la sección Conexión.',
+            self.lbl_estado.configure(
+                text='Valida la conexión de destino para continuar.',
             )
+            color_estado, fondo_estado = TEXTO_PRIMARIO, PRIMARIO_SUAVE
+            mostrar_conexion = True
+        elif not tiene_permiso(self.perfil_usuario, 'iniciar_conversion'):
+            self.lbl_estado.configure(text='No tienes permiso para iniciar.')
+            color_estado, fondo_estado = ADVERTENCIA, ADVERTENCIA_SUAVE
+        elif inicio_disponible:
+            self.lbl_estado.configure(text='Listo para iniciar.')
+            color_estado, fondo_estado = EXITO, EXITO_SUAVE
         else:
-            self.lbl_aviso_inicio.configure(
-                text='Listo para iniciar. Revisa las equivalencias y el límite de fichas antes de continuar.',
-            )
+            self.lbl_estado.configure(text='Inicio no disponible para este lote.')
+            color_estado, fondo_estado = ADVERTENCIA, ADVERTENCIA_SUAVE
+
+        if mostrar_conexion and self._pagina_autorizada(self.frame_conexion):
+            self.btn_revisar_conexion.grid()
+        else:
+            self.btn_revisar_conexion.grid_remove()
+        self.marco_estado_progreso.configure(background=fondo_estado)
+        self.lbl_estado.configure(
+            background=fondo_estado, foreground=color_estado,
+        )
+        colorear_icono(
+            self.icono_estado_migracion, color_estado, fondo=fondo_estado,
+        )
         preparando = self._preparando_lote and tiene_permiso(self.perfil_usuario, 'detener_conversion')
         deteniendo = preparando and self._detencion_solicitada.is_set()
         if activo and tiene_permiso(self.perfil_usuario, 'detener_conversion'):
-            self.btn_detener.pack(side='left', padx=(0, ESPACIO_S))
+            self.btn_detener.pack(side='right', padx=(ESPACIO_S, 0))
         else:
             self.btn_detener.pack_forget()
         self.btn_detener.configure(
             state='normal' if politica['detener'] or (preparando and not deteniendo) else 'disabled',
-            text='Deteniendo…' if politica['detencion_solicitada'] or deteniendo else 'Detener migración',
+            text='Deteniendo…' if politica['detencion_solicitada'] or deteniendo else 'Detener',
         )
         self._actualizar_navegacion_secuencial()
 
@@ -1276,7 +1599,7 @@ class MigracionApp:
             return
         if self._preparando_lote and identificador is None:
             self._detencion_solicitada.set()
-            self.lbl_estado.configure(text='Deteniendo la preparación…')
+            self.lbl_estado.configure(text='Deteniendo…')
             self._actualizar_panel()
             return
         identificador = identificador or self._lote_actual_id
@@ -1285,7 +1608,7 @@ class MigracionApp:
             return
         self._detencion_solicitada.set()
         self.log(f'Lote {identificador}: detención solicitada por el usuario.')
-        self.lbl_estado.configure(text='Detención solicitada. Terminando la ficha u operación en curso…')
+        self.lbl_estado.configure(text='Detención solicitada; termina el paso actual…')
         self._actualizar_panel()
 
     def _iniciar_desde_panel(self, identificador):
@@ -1299,11 +1622,9 @@ class MigracionApp:
     def _limpiar_estado_migracion(self):
         self._detencion_solicitada.clear()
         self.progress['value'] = 0
+        self.lbl_porcentaje.configure(text='0 %')
         self.lbl_estado.configure(text='Listo para iniciar.')
-        self.lbl_stats.configure(
-            text='Guardadas en este lote: 0  ·  Ya estaban guardadas: 0  ·  Con error: 0\n'
-                 'Guardadas que necesitan correcciones: 0  ·  Ejemplares: 0',
-        )
+        self._actualizar_estadisticas_migracion(0, 0, 0, 0, 0)
         self.lbl_resultado_migracion.configure(text='')
         self.acciones_fin_migracion.grid_remove()
         for boton in (
@@ -1314,6 +1635,20 @@ class MigracionApp:
         self.btn_ejecutar.configure(
             text='Iniciar migración', style='Primary.TButton',
         )
+
+    def _actualizar_estadisticas_migracion(
+        self, guardadas, omitidas, errores, correcciones, ejemplares,
+    ):
+        valores = {
+            'guardadas': guardadas,
+            'omitidas': omitidas,
+            'errores': errores,
+            'correcciones': correcciones,
+            'ejemplares': ejemplares,
+        }
+        for clave, valor in valores.items():
+            texto = '—' if valor is None else f'{valor:,}'
+            self.estadisticas_migracion[clave].configure(text=texto)
 
     def _preparar_nueva_migracion(self):
         self._lote_reprocesar_id = None
@@ -1428,44 +1763,56 @@ class MigracionApp:
         f = self.frame_usuarios
         f.configure(padding=(ESPACIO_L, ESPACIO_M, ESPACIO_L, ESPACIO_XL))
         self._encabezado_pagina(
-            f, 'Gestión de usuarios',
-            'Crea cuentas y asigna el perfil necesario para cada tarea.',
-            icono='users',
+            f, 'Gestión de usuarios', icono='users',
         )
-        tarjeta_formulario = tarjeta(f, padding=(ESPACIO_L, ESPACIO_L))
-        tarjeta_formulario.pack(fill='x', anchor='n')
-        formulario = ttk.Frame(
-            tarjeta_formulario, style='Tarjeta.TFrame',
-        )
-        formulario.pack(fill='x')
-        formulario.columnconfigure(0, weight=1)
-        ttk.Label(
-            formulario, text='Nueva cuenta', style='CardTitle.TLabel',
-        ).grid(row=0, column=0, sticky='w', pady=(0, ESPACIO_M))
+        contenido = ttk.Frame(f, style='App.TFrame')
+        contenido.pack(fill='x', anchor='n')
+        contenido.columnconfigure((0, 1), weight=1, uniform='usuario_columnas')
 
-        ttk.Label(
-            formulario, text='Nombre de usuario', style='Field.TLabel',
-        ).grid(
-            row=1, column=0, sticky='w', pady=(0, ESPACIO_XS),
+        credenciales = seccion_tarjeta(contenido, 'Credenciales')
+        credenciales.grid(
+            row=0, column=0, sticky='nsew', padx=(0, ESPACIO_S),
         )
-        entrada_usuario = ttk.Entry(formulario)
-        entrada_usuario.grid(row=2, column=0, sticky='ew', pady=(0, ESPACIO_M))
+        credenciales.columnconfigure((0, 1), weight=1, uniform='campos_usuario')
 
-        ttk.Label(
-            formulario, text='Contraseña', style='Field.TLabel',
-        ).grid(
-            row=3, column=0, sticky='w', pady=(0, ESPACIO_XS),
-        )
-        entrada_contrasena = ttk.Entry(formulario, show='*')
-        entrada_contrasena.grid(row=4, column=0, sticky='ew', pady=(0, ESPACIO_M))
+        def etiqueta_campo(parent, texto, nombre_icono, fila, columna, columna_fin=None):
+            grupo = ttk.Frame(parent, style='Tarjeta.TFrame')
+            grupo.grid(
+                row=fila, column=columna,
+                columnspan=1 if columna_fin is None else columna_fin,
+                sticky='w', pady=(0, ESPACIO_XS),
+            )
+            crear_icono(
+                grupo, nombre_icono, color=TEXTO_SECUNDARIO,
+                size=16, fondo=SUPERFICIE,
+            ).pack(side='left', padx=(0, ESPACIO_XS))
+            ttk.Label(grupo, text=texto, style='Field.TLabel').pack(side='left')
 
-        ttk.Label(
-            formulario, text='Confirmar contraseña', style='Field.TLabel',
-        ).grid(
-            row=5, column=0, sticky='w', pady=(0, ESPACIO_XS),
+        etiqueta_campo(credenciales, 'Nombre de usuario', 'user', 0, 0, 2)
+        var_usuario = tk.StringVar()
+        entrada_usuario = ttk.Entry(credenciales, textvariable=var_usuario)
+        entrada_usuario.grid(
+            row=1, column=0, columnspan=2, sticky='ew',
+            pady=(0, ESPACIO_M),
         )
-        entrada_confirmacion = ttk.Entry(formulario, show='*')
-        entrada_confirmacion.grid(row=6, column=0, sticky='ew', pady=(0, ESPACIO_M))
+
+        etiqueta_campo(credenciales, 'Contraseña', 'lock', 2, 0)
+        etiqueta_campo(credenciales, 'Confirmar contraseña', 'check', 2, 1)
+        var_contrasena = tk.StringVar()
+        var_confirmacion = tk.StringVar()
+        entrada_contrasena = ttk.Entry(
+            credenciales, textvariable=var_contrasena, show='*',
+        )
+        entrada_contrasena.grid(
+            row=3, column=0, sticky='ew', padx=(0, ESPACIO_S),
+            pady=(0, ESPACIO_S),
+        )
+        entrada_confirmacion = ttk.Entry(
+            credenciales, textvariable=var_confirmacion, show='*',
+        )
+        entrada_confirmacion.grid(
+            row=3, column=1, sticky='ew', pady=(0, ESPACIO_S),
+        )
 
         mostrar_contrasena = tk.BooleanVar(value=False)
 
@@ -1475,47 +1822,112 @@ class MigracionApp:
             entrada_confirmacion.configure(show=mascara)
 
         ttk.Checkbutton(
-            formulario, text='Mostrar contraseñas',
+            credenciales, text='Mostrar contraseña',
             variable=mostrar_contrasena, command=alternar_visibilidad,
-        ).grid(row=7, column=0, sticky='w', pady=(0, ESPACIO_M))
+        ).grid(row=4, column=0, columnspan=2, sticky='w')
 
-        ttk.Separator(formulario).grid(row=8, column=0, sticky='ew', pady=(0, ESPACIO_M))
+        perfil = seccion_tarjeta(contenido, 'Perfil de acceso')
+        perfil.grid(row=0, column=1, sticky='nsew', padx=(ESPACIO_S, 0))
+        perfil.columnconfigure((0, 1), weight=1, uniform='perfiles_usuario')
         ttk.Label(
-            formulario, text='Perfil de acceso', style='Field.TLabel',
-        ).grid(row=9, column=0, sticky='w', pady=(0, ESPACIO_XS))
-        combo_perfil = ttk.Combobox(
-            formulario,
-            values=('Ejecucion', 'Revision', 'Aprobacion', 'Administracion'),
-            state='readonly',
+            perfil, text='Selecciona los permisos para esta cuenta.',
+            style='CardHint.TLabel',
+        ).grid(row=0, column=0, columnspan=2, sticky='w',
+               pady=(0, ESPACIO_S))
+        perfiles = (
+            ('Ejecucion', 'Ejecución', 'play', 'Migra y reprocesa registros.'),
+            ('Revision', 'Revisión', 'eye', 'Revisa fichas y propone correcciones.'),
+            ('Aprobacion', 'Aprobación', 'check', 'Aprueba correcciones y exporta fichas.'),
+            ('Administracion', 'Administración', 'settings', 'Gestiona usuarios y permisos.'),
         )
-        combo_perfil.current(0)
-        combo_perfil.grid(row=10, column=0, sticky='ew')
-        descripcion_perfil = ttk.Label(
-            formulario, style='CardHint.TLabel', wraplength=450,
-        )
-        descripcion_perfil.grid(row=11, column=0, sticky='w', pady=(7, 0))
-        self.lbl_usuario_estado = ttk.Label(
-            formulario, text='', style='CardHint.TLabel',
-        )
-        self.lbl_usuario_estado.grid(row=12, column=0, sticky='w', pady=(ESPACIO_M, 0))
-        descripciones = {
-            'Ejecucion': 'Puede validar los orígenes, ejecutar y reprocesar migraciones, '
-                         'consultar incidencias y descargar reportes.',
-            'Revision': 'Puede consultar registros, registrar observaciones y proponer '
-                        'correcciones. No puede ejecutar ni reprocesar migraciones.',
-            'Aprobacion': 'Puede revisar registros, aprobar o rechazar correcciones y '
-                          'exportar fichas. No puede ejecutar migraciones.',
-            'Administracion': 'Puede ejecutar migraciones, revisar y aprobar correcciones, '
-                              'exportar fichas y gestionar usuarios. También puede aprobar '
-                              'sus propias correcciones.',
-        }
+        var_perfil = tk.StringVar(value='Ejecucion')
+        tarjetas_perfil = {}
+        for indice, (valor, titulo, nombre_icono, descripcion) in enumerate(perfiles):
+            fondo = SUPERFICIE_ALT
+            tarjeta_perfil = tk.Frame(
+                perfil, background=fondo, padx=ESPACIO_S, pady=ESPACIO_S,
+                highlightthickness=1, highlightbackground=BORDE,
+                highlightcolor=PRIMARIO,
+            )
+            fila, columna = divmod(indice, 2)
+            tarjeta_perfil.grid(
+                row=fila + 1, column=columna, sticky='ew',
+                padx=(0 if columna == 0 else ESPACIO_XS, ESPACIO_XS),
+                pady=(0, ESPACIO_XS),
+            )
+            tarjeta_perfil.columnconfigure(1, weight=1)
+            icono_perfil = crear_icono(
+                tarjeta_perfil, nombre_icono,
+                color=TEXTO_SECUNDARIO, size=20, fondo=fondo,
+            )
+            icono_perfil.grid(
+                row=0, column=0, rowspan=2, sticky='w',
+                padx=(0, ESPACIO_S),
+            )
+            selector_perfil = tk.Radiobutton(
+                tarjeta_perfil, text=titulo, variable=var_perfil,
+                value=valor, background=fondo, foreground=TEXTO,
+                activebackground=fondo, activeforeground=TEXTO_PRIMARIO,
+                selectcolor=PRIMARIO_SUAVE, font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'),
+                highlightthickness=0, borderwidth=0, padx=0, pady=0,
+            )
+            selector_perfil.grid(row=0, column=1, sticky='w')
+            detalle_perfil = tk.Label(
+                tarjeta_perfil, text=descripcion, background=fondo,
+                foreground=TEXTO_MUTADO, font=(FUENTE, TAM_CUERPO),
+                anchor='w', justify='left', wraplength=210,
+            )
+            detalle_perfil.grid(
+                row=1, column=1, sticky='w', pady=(ESPACIO_XS, 0),
+            )
+            tarjetas_perfil[valor] = (
+                tarjeta_perfil, icono_perfil, selector_perfil, detalle_perfil,
+            )
 
-        def mostrar_descripcion_perfil(_evento=None):
-            perfil = combo_perfil.get()
-            descripcion_perfil.config(text=descripciones.get(perfil, ''))
+            def elegir_perfil(_evento, valor_perfil=valor):
+                var_perfil.set(valor_perfil)
 
-        combo_perfil.bind('<<ComboboxSelected>>', mostrar_descripcion_perfil)
-        mostrar_descripcion_perfil()
+            for control in (tarjeta_perfil, icono_perfil, detalle_perfil):
+                control.bind('<Button-1>', elegir_perfil)
+
+        def actualizar_tarjetas_perfil(*_args):
+            seleccionado = var_perfil.get()
+            for valor, (marco, icono, selector, detalle) in tarjetas_perfil.items():
+                activo = valor == seleccionado
+                fondo = PRIMARIO_SUAVE if activo else SUPERFICIE_ALT
+                borde = PRIMARIO if activo else BORDE
+                color = TEXTO_PRIMARIO if activo else TEXTO_SECUNDARIO
+                marco.configure(background=fondo, highlightbackground=borde)
+                selector.configure(
+                    background=fondo, activebackground=fondo,
+                    foreground=color,
+                )
+                detalle.configure(background=fondo)
+                colorear_icono(icono, PRIMARIO if activo else TEXTO_SECUNDARIO,
+                               fondo=fondo)
+
+        var_perfil.trace_add('write', actualizar_tarjetas_perfil)
+        actualizar_tarjetas_perfil()
+        self.var_perfil_nuevo_usuario = var_perfil
+        self.tarjetas_perfil_usuario = tarjetas_perfil
+
+        self.marco_estado_usuario = tk.Frame(
+            f, background=SUPERFICIE_ALT,
+            padx=ESPACIO_M, pady=ESPACIO_S,
+        )
+        self.marco_estado_usuario.pack(fill='x', pady=(ESPACIO_M, 0))
+        self.icono_estado_usuario = crear_icono(
+            self.marco_estado_usuario, 'activity',
+            color=TEXTO_MUTADO, size=18, fondo=SUPERFICIE_ALT,
+        )
+        self.icono_estado_usuario.pack(side='left', padx=(0, ESPACIO_S))
+        self.lbl_usuario_estado = tk.Label(
+            self.marco_estado_usuario,
+            text='Completa los datos para crear la cuenta.',
+            background=SUPERFICIE_ALT, foreground=TEXTO_MUTADO,
+            font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'), anchor='w',
+        )
+        self.lbl_usuario_estado.pack(side='left', fill='x', expand=True)
 
         def registrar():
             try:
@@ -1523,7 +1935,7 @@ class MigracionApp:
                 usuario = entrada_usuario.get().strip()
                 contrasena = entrada_contrasena.get()
                 confirmacion = entrada_confirmacion.get()
-                perfil = combo_perfil.get()
+                perfil = var_perfil.get()
                 if not usuario or not contrasena or not confirmacion:
                     raise AvisoUsuario('Completa todos los campos para crear la cuenta.')
                 if contrasena != confirmacion:
@@ -1541,27 +1953,71 @@ class MigracionApp:
             entrada_confirmacion.delete(0, tk.END)
             mostrar_contrasena.set(False)
             alternar_visibilidad()
+            nombre_perfil = next(
+                (nombre for valor, nombre, _, _ in perfiles if valor == perfil),
+                perfil,
+            )
+            self.marco_estado_usuario.configure(background=EXITO_SUAVE)
+            colorear_icono(
+                self.icono_estado_usuario, EXITO, fondo=EXITO_SUAVE,
+            )
             self.lbl_usuario_estado.configure(
-                text=f'Cuenta creada: {usuario} · perfil {perfil}.',
-                foreground=EXITO,
+                text=f'Cuenta creada: {usuario} · perfil {nombre_perfil}.',
+                background=EXITO_SUAVE, foreground=EXITO,
             )
             self.log(f'[OK] Usuario {usuario} creado con perfil {perfil}.')
 
-        acciones = ttk.Frame(tarjeta_formulario, style='Tarjeta.TFrame')
-        acciones.pack(fill='x', pady=(ESPACIO_L, 0))
+        acciones = ttk.Frame(f, style='App.TFrame')
+        acciones.pack(fill='x', pady=(ESPACIO_M, 0))
+        botones = ttk.Frame(acciones, style='App.TFrame')
+        botones.pack(side='right')
         ttk.Button(
-            acciones, text='Limpiar', style='Quiet.TButton',
+            botones, text='Limpiar', style='Quiet.TButton',
             command=lambda: (
                 entrada_usuario.delete(0, tk.END),
                 entrada_contrasena.delete(0, tk.END),
                 entrada_confirmacion.delete(0, tk.END),
-                self.lbl_usuario_estado.configure(text=''),
+                mostrar_contrasena.set(False),
+                alternar_visibilidad(),
             ),
-        ).pack(side='right', padx=(0, ESPACIO_S))
-        ttk.Button(
-            acciones, text='Crear usuario', style='Primary.TButton',
-            command=registrar,
-        ).pack(side='right')
+        ).pack(side='right', padx=(ESPACIO_S, 0))
+        boton_crear = ttk.Button(
+            botones, text='Crear cuenta', style='Primary.TButton',
+            command=registrar, state='disabled',
+        )
+        boton_crear.pack(side='right')
+        crear_icono(
+            botones, 'plus', color=TEXTO_INVERSO, size=16, fondo=PRIMARIO,
+        ).pack(side='right', padx=(0, ESPACIO_XS))
+
+        def actualizar_estado_formulario(*_args):
+            usuario = var_usuario.get().strip()
+            contrasena = var_contrasena.get()
+            confirmacion = var_confirmacion.get()
+            if not usuario or not contrasena or not confirmacion:
+                texto = 'Completa los datos para crear la cuenta.'
+                color, fondo = TEXTO_MUTADO, SUPERFICIE_ALT
+                disponible = False
+            elif contrasena != confirmacion:
+                texto = 'Las contraseñas no coinciden.'
+                color, fondo = ERROR, ERROR_SUAVE
+                disponible = False
+            else:
+                texto = 'Datos completos. Cuenta lista para crear.'
+                color, fondo = EXITO, EXITO_SUAVE
+                disponible = True
+            boton_crear.configure(state='normal' if disponible else 'disabled')
+            self.marco_estado_usuario.configure(background=fondo)
+            self.lbl_usuario_estado.configure(
+                text=texto, background=fondo, foreground=color,
+            )
+            colorear_icono(self.icono_estado_usuario, color, fondo=fondo)
+
+        for variable in (var_usuario, var_contrasena, var_confirmacion):
+            variable.trace_add('write', actualizar_estado_formulario)
+        self.btn_crear_usuario = boton_crear
+        self.entry_nueva_contrasena = entrada_contrasena
+        self.entry_confirmacion_contrasena = entrada_confirmacion
         entrada_usuario.bind('<Return>', lambda _evento: entrada_contrasena.focus_set())
         entrada_contrasena.bind('<Return>', lambda _evento: entrada_confirmacion.focus_set())
         entrada_confirmacion.bind('<Return>', lambda _evento: registrar())
@@ -1580,10 +2036,23 @@ class MigracionApp:
         self._validacion_access = None
         self._actualizar_panel()
         if not path:
-            self.lbl_info_access.config(text='Archivo seleccionado: --')
+            self.lbl_info_access.config(
+                text='Selecciona un archivo .mdb o .accdb.',
+            )
+            self._establecer_estado_conexion(
+                self.marco_estado_access, self.icono_estado_access,
+                self.lbl_conteo_access,
+                'Selecciona un archivo para validar el origen.',
+                'pendiente',
+            )
+            self.btn_revisar_access.configure(state='disabled')
             return
 
         nombre = os.path.basename(path)
+        if self._validando_access:
+            self.btn_revisar_access.configure(state='disabled')
+        else:
+            self.btn_revisar_access.configure(state='normal')
         if os.path.isfile(path):
             try:
                 tamano = os.path.getsize(path)
@@ -1598,12 +2067,23 @@ class MigracionApp:
                         break
                     valor /= 1024
                 detalle_tamano = f'{valor:.2f} {unidad}'
+            self.lbl_info_access.config(
+                text=f'{nombre} · {detalle_tamano} · solo lectura.',
+            )
+            self._establecer_estado_conexion(
+                self.marco_estado_access, self.icono_estado_access,
+                self.lbl_conteo_access, 'Pendiente de revisión.',
+                'pendiente',
+            )
         else:
-            detalle_tamano = 'no disponible'
-
-        self.lbl_info_access.config(
-            text=f'Archivo: {nombre} | Tamaño: {detalle_tamano}\nEl archivo se usa en modo solo lectura.'
-        )
+            self.lbl_info_access.config(
+                text=f'No se encuentra {nombre}. Revisa la ruta.',
+            )
+            self._establecer_estado_conexion(
+                self.marco_estado_access, self.icono_estado_access,
+                self.lbl_conteo_access, 'No se encontró el archivo.',
+                'error',
+            )
 
     def _validar_archivo_access(self, path: str) -> List[str]:
         reader = AccessReader(path)
@@ -1633,7 +2113,12 @@ class MigracionApp:
         if self._validando_access:
             return
         self._validando_access = True
-        self.lbl_conteo_access.config(text='Revisando el archivo…')
+        self.btn_revisar_access.configure(state='disabled')
+        self._establecer_estado_conexion(
+            self.marco_estado_access, self.icono_estado_access,
+            self.lbl_conteo_access, 'Revisando archivo…',
+            'comprobando',
+        )
         reproceso = self._lote_reprocesar_id
         try:
             threading.Thread(
@@ -1677,18 +2162,31 @@ class MigracionApp:
 
     def _terminar_validacion_access(self, path, firma, total, identificador, error):
         self._validando_access = False
+        self.btn_revisar_access.configure(
+            state='normal' if self.var_access_path.get().strip() else 'disabled',
+        )
         if self.var_access_path.get().strip() != path:
             self._actualizar_info_access()
             return
         if error:
-            self.lbl_conteo_access.config(text='El respaldo requiere revisión.')
+            self._establecer_estado_conexion(
+                self.marco_estado_access, self.icono_estado_access,
+                self.lbl_conteo_access,
+                'No se pudo validar. Revisa el archivo.',
+                'error',
+            )
             self.log('[ERROR] Archivo de origen: ' + error)
             messagebox.showerror('No se pudo revisar el archivo', mensaje_error(error, 'Comprueba que el archivo esté disponible y que sea una copia válida del catálogo. Si continúa el problema, pide ayuda al administrador.'))
             return
         self._validacion_access = firma
         self._lote_actual_id = identificador
         self.panel_lotes.seleccionar_real(identificador)
-        self.lbl_conteo_access.config(text=f'Fichas encontradas: {total:,}')
+        self._establecer_estado_conexion(
+            self.marco_estado_access, self.icono_estado_access,
+            self.lbl_conteo_access,
+            f'Archivo válido · {total:,} fichas.',
+            'correcto',
+        )
         self.log(f'[OK] Archivo revisado. Se encontraron {total:,} fichas.')
         self._actualizar_panel()
 
@@ -1698,6 +2196,12 @@ class MigracionApp:
             return
         destino = self._destino_actual()
         if not destino.get('host') or not destino.get('database') or not 1 <= destino['port'] <= 65535:
+            self._establecer_estado_conexion(
+                self.marco_estado_mysql, self.icono_estado_mysql,
+                self.lbl_conteo_mysql,
+                'Revisa servidor, puerto y base de datos.',
+                'error',
+            )
             messagebox.showerror('Destino no válido', 'Revisa los datos de conexión del catálogo de destino en la pestaña Conexión.')
             return
         config = {**destino, 'user': self.entry_user.get(),
@@ -1707,7 +2211,12 @@ class MigracionApp:
 
     def _iniciar_validacion_mysql(self, config, crear=False):
         self._validando_mysql = True
-        self.lbl_conteo_mysql.config(text='Comprobando el destino…')
+        self.btn_comprobar_mysql.configure(state='disabled')
+        self._establecer_estado_conexion(
+            self.marco_estado_mysql, self.icono_estado_mysql,
+            self.lbl_conteo_mysql, 'Comprobando destino…',
+            'comprobando',
+        )
         self._actualizar_panel()
         try:
             threading.Thread(
@@ -1735,11 +2244,17 @@ class MigracionApp:
 
     def _terminar_validacion_mysql(self, config, stats, mensaje, falta_base):
         self._validando_mysql = False
+        self.btn_comprobar_mysql.configure(state='normal')
         destino = self._destino_actual()
         if (any(config.get(campo) != destino.get(campo) for campo in ('host', 'port', 'database'))
                 or config['user'] != self.entry_user.get()
                 or config['password'] != self.entry_pass.get()):
-            self.lbl_conteo_mysql.config(text='Sin comprobar')
+            self._establecer_estado_conexion(
+                self.marco_estado_mysql, self.icono_estado_mysql,
+                self.lbl_conteo_mysql,
+                'Los datos cambiaron. Vuelve a comprobar.',
+                'pendiente',
+            )
             return
         if falta_base and messagebox.askyesno(
             'No se encontró el catálogo de destino', '¿Quieres crearlo ahora?',
@@ -1747,14 +2262,22 @@ class MigracionApp:
             self._iniciar_validacion_mysql(config, crear=True)
             return
         if mensaje:
-            self.lbl_conteo_mysql.config(text='No se pudo conectar')
+            self._establecer_estado_conexion(
+                self.marco_estado_mysql, self.icono_estado_mysql,
+                self.lbl_conteo_mysql,
+                'No se pudo conectar. Revisa los datos de acceso.',
+                'error',
+            )
             self.log('[ERROR] No se pudo comprobar el destino: ' + mensaje)
             if not falta_base:
                 messagebox.showerror('No se pudo conectar', mensaje_error(mensaje, 'Comprueba los datos de acceso y que el equipo de destino esté disponible.'))
         else:
             self._mysql_validado = True
-            self.lbl_conteo_mysql.config(
-                text=f'Fichas registradas en el destino: {stats["total_registros"]:,}',
+            self._establecer_estado_conexion(
+                self.marco_estado_mysql, self.icono_estado_mysql,
+                self.lbl_conteo_mysql,
+                f'Conexión comprobada · {stats["total_registros"]:,} registros.',
+                'correcto',
             )
             self.log('[OK] Conexión comprobada.')
         self._actualizar_panel()
@@ -2189,18 +2712,19 @@ class MigracionApp:
             lote.estado, ETAPAS[lote.etapa],
         )
         if lote.estado == 'en_proceso' and self._detencion_solicitada.is_set():
-            estado = 'Deteniendo al terminar la ficha u operación en curso…'
+            estado = 'Deteniendo tras el paso actual…'
         self.lbl_estado.config(text=f'{lote.id}: {lote.procesados}/{lote.total_objetivo} · {estado}')
-        bloqueos = 'Sin conteo' if lote.bloqueos_marc is None else str(lote.bloqueos_marc)
-        self.lbl_stats.config(text=f'Guardadas en este lote: {lote.correctos}  ·  '
-                                   f'Ya estaban guardadas: {lote.omitidos}  ·  Con error: {lote.errores}\n'
-                                   f'Guardadas que necesitan correcciones: {bloqueos}  ·  Ejemplares: {lote.ejemplares}')
+        self.lbl_porcentaje.configure(text=f'{lote.progreso:g} %')
+        self._actualizar_estadisticas_migracion(
+            lote.correctos, lote.omitidos, lote.errores,
+            lote.bloqueos_marc, lote.ejemplares,
+        )
         self._actualizar_panel()
 
     def _finalizar_migracion(self):
         self.migracion_en_curso = self._preparando_lote = False
-        self._actualizar_panel()
         self._lote_resultado_id = self._lote_actual_id
+        self._actualizar_panel()
         lote = self.historial_lotes.obtener(self._lote_resultado_id, resumen=True)
         if lote is None:
             self.acciones_fin_migracion.grid_remove()
@@ -2208,12 +2732,21 @@ class MigracionApp:
             self.btn_volver_inicio.pack_forget()
             self.btn_otra_migracion.pack_forget()
             return
+        self.progress['value'] = lote.progreso
+        self.lbl_porcentaje.configure(text=f'{lote.progreso:g} %')
+        self.lbl_estado.configure(
+            text=f'{lote.id} · {ESTADOS.get(lote.estado, "Finalizada")}',
+        )
+        self._actualizar_estadisticas_migracion(
+            lote.correctos, lote.omitidos, lote.errores,
+            lote.bloqueos_marc, lote.ejemplares,
+        )
         if lote.estado == 'concluido':
-            mensaje = 'La migración terminó. Verifica el lote o inicia otra con la misma configuración.'
+            mensaje = 'Migración completada. Verifica el lote o inicia otra.'
         elif lote.estado == 'detenido':
-            mensaje = 'La migración se detuvo. Verifica el lote para consultar el avance guardado.'
+            mensaje = 'Migración detenida. Verifica el avance guardado.'
         else:
-            mensaje = 'El proceso terminó con pendientes. Verifica el lote para saber qué necesita atención.'
+            mensaje = 'Quedaron pendientes. Verifica el lote.'
         self.lbl_resultado_migracion.configure(text=mensaje)
         self.acciones_fin_migracion.grid()
         self.btn_ejecutar.pack_forget()

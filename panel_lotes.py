@@ -16,11 +16,18 @@ from tempfile import NamedTemporaryFile
 from threading import Thread
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
+import webbrowser
 from xml.sax import SAXException
 from xml.etree import ElementTree
 from pymarc import Field, JSONReader, MARCReader, Record, Subfield, parse_xml_to_array
 from marc_converter import MarcConverter
 from mysql_writer import MySQLWriter
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.lib.units import mm
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus.doctemplate import LayoutError
 from avisos import AvisoUsuario, mensaje_error
 from validacion_marc import (ERROR as ERROR_MARC, estado_ficha, es_repetible, fuente_catalogacion_008, inspeccionar_copias,
                              validar_ficha)
@@ -34,7 +41,7 @@ from ui_kit import (
     FONDO_CAMPO_TEXTO, TEXTO_ESTADO_PENDIENTE, TEXTO_ESTADO_ESPERA,
     EXITO, EXITO_SUAVE, ADVERTENCIA, ADVERTENCIA_SUAVE, ERROR, ERROR_SUAVE, INFO, INFO_SUAVE,
     FUENTE, FUENTE_MONO,
-    TAM_TITULO_PAGINA, TAM_SUBTITULO_PAGINA, TAM_TARJETA_TITULO,
+    TAM_TITULO_PAGINA, TAM_TARJETA_TITULO,
     TAM_CAMPO_ETIQUETA, TAM_CAMPO_ENTRADA, TAM_CUERPO, TAM_BOTON,
     TAM_TABLA_ENCABEZADO, TAM_TABLA_CUERPO, TAM_METRICA_VALOR, TAM_METRICA_ETIQUETA,
     ESPACIO_XS, ESPACIO_S, ESPACIO_M, ESPACIO_L, ESPACIO_XL,
@@ -290,6 +297,289 @@ def resumir_lotes(lotes):
         'requieren_revision': por_estado['con_incidencias'] + por_estado['detenido'],
         'por_estado': por_estado,
     }
+
+
+def _clave_fecha_actividad(fecha):
+    return (
+        fecha.year, fecha.month, fecha.day, fecha.hour,
+        fecha.minute, fecha.second, fecha.microsecond,
+    )
+
+
+def datos_reporte_actividad_mensual(lotes, anio, mes):
+    if type(anio) is not int or not 1 <= anio <= 9999:
+        raise ValueError('El año del reporte no es válido.')
+    if type(mes) is not int or not 1 <= mes <= 12:
+        raise ValueError('El mes del reporte no es válido.')
+
+    eventos = []
+    lotes_por_id = {}
+    eventos_por_lote = {}
+    ultima_actividad_por_lote = {}
+    for lote in lotes:
+        for evento in lote.actividad:
+            try:
+                fecha = datetime.fromisoformat(evento['fecha'])
+                mensaje = evento['mensaje']
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    f'El historial de actividad del lote {lote.id} contiene un evento inválido.',
+                ) from exc
+            if not isinstance(mensaje, str):
+                raise ValueError(
+                    f'El historial de actividad del lote {lote.id} contiene un mensaje inválido.',
+                )
+            if fecha.year == anio and fecha.month == mes:
+                eventos.append((fecha, lote, mensaje))
+                lotes_por_id[lote.id] = lote
+                eventos_por_lote[lote.id] = eventos_por_lote.get(lote.id, 0) + 1
+                clave_fecha = _clave_fecha_actividad(fecha)
+                ultima_actividad_por_lote[lote.id] = max(
+                    clave_fecha,
+                    ultima_actividad_por_lote.get(lote.id, clave_fecha),
+                )
+
+    eventos.sort(
+        key=lambda elemento: (
+            _clave_fecha_actividad(elemento[0]), elemento[1].id,
+        ),
+    )
+    lotes_incluidos = sorted(
+        lotes_por_id.values(),
+        key=lambda lote: ultima_actividad_por_lote[lote.id],
+        reverse=True,
+    )
+    return {
+        'lotes': lotes_incluidos,
+        'eventos': eventos,
+        'eventos_por_lote': eventos_por_lote,
+        'resumen': {
+            'lotes': len(lotes_incluidos),
+            'eventos': len(eventos),
+            'convertidas': sum(lote.correctos for lote in lotes_incluidos),
+            'incidencias': sum(len(lote.incidencias) for lote in lotes_incluidos),
+            'ejemplares': sum(lote.ejemplares for lote in lotes_incluidos),
+        },
+    }
+
+
+def _texto_para_pdf(valor):
+    texto = str(valor).replace('\r\n', '\n').replace('\r', '\n')
+    texto = texto.encode('cp1252', 'replace').decode('cp1252')
+    texto = ''.join(
+        caracter for caracter in texto
+        if caracter in '\n\t' or ord(caracter) >= 32
+    )
+    return html.escape(texto).replace('\n', '<br/>')
+
+
+def crear_reporte_actividad_mensual_pdf(ruta, lotes, anio, mes):
+    datos = datos_reporte_actividad_mensual(lotes, anio, mes)
+    if not datos['eventos']:
+        raise ValueError('No hay actividad registrada en el mes seleccionado.')
+
+    meses = (
+        'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
+        'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre',
+    )
+    periodo = f'{meses[mes - 1].capitalize()} {anio}'
+    resumen = datos['resumen']
+    estilos_base = getSampleStyleSheet()
+    estilo_titulo = ParagraphStyle(
+        'TituloReporteActividad', parent=estilos_base['Title'],
+        fontName='Helvetica-Bold', fontSize=20, leading=24,
+        textColor=colors.HexColor(TEXTO_PRIMARIO), alignment=0,
+        spaceAfter=5,
+    )
+    estilo_periodo = ParagraphStyle(
+        'PeriodoReporteActividad', parent=estilos_base['Normal'],
+        fontName='Helvetica', fontSize=10, leading=14,
+        textColor=colors.HexColor(TEXTO_SECUNDARIO), spaceAfter=12,
+    )
+    estilo_seccion = ParagraphStyle(
+        'SeccionReporteActividad', parent=estilos_base['Heading2'],
+        fontName='Helvetica-Bold', fontSize=12, leading=15,
+        textColor=colors.HexColor(TEXTO_PRIMARIO),
+        spaceBefore=12, spaceAfter=7,
+    )
+    estilo_celda = ParagraphStyle(
+        'CeldaReporteActividad', parent=estilos_base['BodyText'],
+        fontName='Helvetica', fontSize=7.5, leading=9.5,
+        textColor=colors.HexColor(TEXTO),
+        splitLongWords=1,
+    )
+    estilo_celda_centrada = ParagraphStyle(
+        'CeldaCentradaReporteActividad', parent=estilo_celda,
+        alignment=1,
+    )
+    estilo_nota = ParagraphStyle(
+        'NotaReporteActividad', parent=estilos_base['Normal'],
+        fontName='Helvetica-Oblique', fontSize=8, leading=10,
+        textColor=colors.HexColor(TEXTO_MUTADO), spaceAfter=6,
+    )
+    ancho_util = A4[0] - 32 * mm
+    tarjetas = (
+        ('Lotes con actividad', resumen['lotes']),
+        ('Eventos del mes', resumen['eventos']),
+        ('Fichas convertidas*', resumen['convertidas']),
+        ('Incidencias actuales*', resumen['incidencias']),
+    )
+    contenido_tarjetas = [[
+        Paragraph(
+            f'<font color="{PRIMARIO}" size="17"><b>{valor:,}</b></font>'
+            f'<br/><font color="{TEXTO_SECUNDARIO}" size="7.5">{_texto_para_pdf(titulo)}</font>',
+            estilo_celda_centrada,
+        )
+        for titulo, valor in tarjetas
+    ]]
+    tabla_tarjetas = Table(
+        contenido_tarjetas,
+        colWidths=[ancho_util / 4] * 4,
+        hAlign='LEFT',
+    )
+    tabla_tarjetas.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor(SUPERFICIE)),
+        ('BOX', (0, 0), (-1, -1), 0.6, colors.HexColor(BORDE)),
+        ('INNERGRID', (0, 0), (-1, -1), 0.6, colors.HexColor(BORDE)),
+        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+        ('LEFTPADDING', (0, 0), (-1, -1), 9),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 9),
+        ('TOPPADDING', (0, 0), (-1, -1), 10),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 10),
+    ]))
+
+    filas_lotes = [[
+        'Lote y origen', 'Estado actual', 'Avance', 'Convertidas',
+        'Omitidas', 'Rechazadas', 'Ejemplares', 'Eventos',
+    ]]
+    for lote in datos['lotes']:
+        filas_lotes.append([
+            Paragraph(
+                f'<b>{_texto_para_pdf(lote.id)}</b><br/>'
+                f'{_texto_para_pdf(os.path.basename(lote.fuente))}',
+                estilo_celda,
+            ),
+            Paragraph(_texto_para_pdf(ESTADOS[lote.estado]), estilo_celda),
+            Paragraph(f'{lote.progreso:g}%', estilo_celda_centrada),
+            Paragraph(f'{lote.correctos:,}', estilo_celda_centrada),
+            Paragraph(f'{lote.omitidos:,}', estilo_celda_centrada),
+            Paragraph(f'{lote.errores:,}', estilo_celda_centrada),
+            Paragraph(f'{lote.ejemplares:,}', estilo_celda_centrada),
+            Paragraph(
+                f"{datos['eventos_por_lote'][lote.id]:,}",
+                estilo_celda_centrada,
+            ),
+        ])
+    tabla_lotes = Table(
+        filas_lotes,
+        colWidths=[ancho * mm for ancho in (56, 24, 14, 18, 15, 15, 18, 18)],
+        repeatRows=1,
+        hAlign='LEFT',
+    )
+    tabla_lotes.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor(SUPERFICIE_ALT)),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.HexColor(TEXTO_SECUNDARIO)),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, 0), 7),
+        ('GRID', (0, 0), (-1, -1), 0.45, colors.HexColor(BORDE)),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('LEFTPADDING', (0, 0), (-1, -1), 5),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 5),
+        ('TOPPADDING', (0, 0), (-1, -1), 5),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+    ]))
+
+    filas_eventos = [['Fecha y hora', 'Lote y origen', 'Actividad']]
+    for fecha, lote, mensaje in datos['eventos']:
+        filas_eventos.append([
+            Paragraph(_texto_para_pdf(fecha.strftime('%d/%m/%Y %H:%M')), estilo_celda),
+            Paragraph(
+                f'<b>{_texto_para_pdf(lote.id)}</b><br/>'
+                f'{_texto_para_pdf(os.path.basename(lote.fuente))}',
+                estilo_celda,
+            ),
+            Paragraph(_texto_para_pdf(mensaje), estilo_celda),
+        ])
+    tabla_eventos = Table(
+        filas_eventos,
+        colWidths=[28 * mm, 55 * mm, ancho_util - 83 * mm],
+        repeatRows=1,
+        hAlign='LEFT',
+    )
+    tabla_eventos.setStyle(TableStyle([
+        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor(SUPERFICIE_ALT)),
+        ('TEXTCOLOR', (0, 0), (-1, 0), colors.HexColor(TEXTO_SECUNDARIO)),
+        ('FONTNAME', (0, 0), (-1, 0), 'Helvetica-Bold'),
+        ('FONTSIZE', (0, 0), (-1, 0), 8),
+        ('GRID', (0, 0), (-1, -1), 0.45, colors.HexColor(BORDE)),
+        ('VALIGN', (0, 0), (-1, -1), 'TOP'),
+        ('LEFTPADDING', (0, 0), (-1, -1), 6),
+        ('RIGHTPADDING', (0, 0), (-1, -1), 6),
+        ('TOPPADDING', (0, 0), (-1, -1), 6),
+        ('BOTTOMPADDING', (0, 0), (-1, -1), 6),
+    ]))
+
+    salida = Path(ruta)
+    temporal = None
+    try:
+        with NamedTemporaryFile(
+            prefix=f'.{salida.stem}_', suffix='.tmp',
+            dir=salida.parent, delete=False,
+        ) as archivo:
+            temporal = Path(archivo.name)
+        documento = SimpleDocTemplate(
+            str(temporal), pagesize=A4,
+            rightMargin=16 * mm, leftMargin=16 * mm,
+            topMargin=17 * mm, bottomMargin=18 * mm,
+            title=f'Reporte de actividad · {periodo}',
+            author='NexoMARC',
+        )
+
+        def pie_pagina(lienzo, pagina):
+            lienzo.saveState()
+            lienzo.setStrokeColor(colors.HexColor(BORDE))
+            lienzo.line(16 * mm, 13 * mm, A4[0] - 16 * mm, 13 * mm)
+            lienzo.setFont('Helvetica', 7.5)
+            lienzo.setFillColor(colors.HexColor(TEXTO_MUTADO))
+            lienzo.drawString(
+                16 * mm, 8 * mm,
+                f'NexoMARC · Actividad de lotes · {periodo}',
+            )
+            lienzo.drawRightString(
+                A4[0] - 16 * mm, 8 * mm, f'Página {pagina.page}',
+            )
+            lienzo.restoreState()
+
+        historia = [
+            Paragraph('Reporte mensual de actividad', estilo_titulo),
+            Paragraph(
+                f'Periodo: {periodo} · Generado: {datetime.now().strftime("%d/%m/%Y %H:%M")}',
+                estilo_periodo,
+            ),
+            tabla_tarjetas,
+            Spacer(1, 5 * mm),
+            Paragraph(
+                '* Las fichas convertidas e incidencias representan el estado actual de los lotes al generar este reporte.',
+                estilo_nota,
+            ),
+            Paragraph('Lotes incluidos', estilo_seccion),
+            tabla_lotes,
+            Spacer(1, 3 * mm),
+            Paragraph('Registro de actividad del mes', estilo_seccion),
+            Paragraph(
+                'Se muestran los eventos registrados durante el periodo, en orden cronológico.',
+                estilo_nota,
+            ),
+            tabla_eventos,
+        ]
+        documento.build(
+            historia, onFirstPage=pie_pagina, onLaterPages=pie_pagina,
+        )
+        os.replace(temporal, salida)
+        temporal = None
+    finally:
+        if temporal and temporal.exists():
+            temporal.unlink()
 
 
 def filtrar_lotes(lotes, estado='Todos', periodo='Todo el historial',
@@ -724,6 +1014,28 @@ class PanelLotes(ttk.Frame):
         )
         estilo.configure('Titulo.Panel.TLabel', background=FONDO, foreground=TEXTO,
                          font=(FUENTE, TAM_TITULO_PAGINA, 'bold'))
+        estilo.configure('PanelHeading.TLabel', background=SUPERFICIE,
+                         foreground=TEXTO,
+                         font=(FUENTE, TAM_TITULO_PAGINA + 6, 'bold'))
+        estilo.configure('SummaryMetricLabel.TLabel', background=SUPERFICIE,
+                         foreground=TEXTO_SECUNDARIO,
+                         font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'))
+        estilo.configure('SummaryMetricDetail.TLabel', background=SUPERFICIE,
+                         foreground=TEXTO_MUTADO,
+                         font=(FUENTE, TAM_CUERPO))
+        estilo.configure('FlowStep.TFrame', background=SUPERFICIE_ALT)
+        estilo.configure('FlowStepNumber.TLabel', background=PRIMARIO,
+                         foreground=TEXTO_INVERSO,
+                         font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'),
+                         padding=(ESPACIO_S, ESPACIO_XS))
+        estilo.configure('FlowStepTitle.TLabel', background=SUPERFICIE_ALT,
+                         foreground=TEXTO,
+                         font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'))
+        estilo.configure('FlowStepHint.TLabel', background=SUPERFICIE_ALT,
+                         foreground=TEXTO_SECUNDARIO,
+                         font=(FUENTE, TAM_CUERPO))
+        estilo.configure('FilterLabel.TLabel', background=SUPERFICIE, foreground=TEXTO_SECUNDARIO,
+                         font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'))
         estilo.configure('Tarjeta.TLabel', background=SUPERFICIE, foreground=TEXTO_SECUNDARIO,
                          font=(FUENTE, TAM_CAMPO_ETIQUETA))
         estilo.configure('CardBody.TLabel', background=SUPERFICIE, foreground=TEXTO,
@@ -734,11 +1046,16 @@ class PanelLotes(ttk.Frame):
                          font=(FUENTE, TAM_TARJETA_TITULO, 'bold'))
         estilo.configure('CardMetric.TLabel', background=SUPERFICIE, foreground=TEXTO_PRIMARIO,
                          font=(FUENTE, 11, 'bold'))
+        estilo.configure('Recent.TFrame', background=SUPERFICIE_ALT)
+        estilo.configure('RecentTitle.TLabel', background=SUPERFICIE_ALT,
+                         foreground=TEXTO, font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'))
+        estilo.configure('RecentMeta.TLabel', background=SUPERFICIE_ALT,
+                         foreground=TEXTO_SECUNDARIO, font=(FUENTE, TAM_CUERPO))
         estilo.configure('Nombre.TLabel', background=SUPERFICIE, foreground=TEXTO,
                          font=(FUENTE, 15, 'bold'))
         estilo.configure('Numero.TLabel', background=SUPERFICIE, foreground=TEXTO_PRIMARIO,
                          font=(FUENTE, TAM_METRICA_VALOR, 'bold'))
-        estilo.configure('Lotes.Treeview', rowheight=26, font=(FUENTE, TAM_TABLA_CUERPO),
+        estilo.configure('Lotes.Treeview', rowheight=32, font=(FUENTE, TAM_CUERPO),
                          background=SUPERFICIE, fieldbackground=SUPERFICIE, foreground=TEXTO,
                          bordercolor=BORDE, lightcolor=BORDE, darkcolor=BORDE)
         estilo.configure('Lotes.Treeview.Heading', background=SUPERFICIE_ALT,
@@ -769,6 +1086,13 @@ class PanelLotes(ttk.Frame):
         )
         estilo.configure('Lotes.Horizontal.TProgressbar', background=PRIMARIO,
                          troughcolor=BORDE, thickness=8)
+        for estado, colores_estado in COLORES_ESTADO_LOTE.items():
+            estilo.configure(
+                f'{estado}.Horizontal.TProgressbar',
+                background=colores_estado['texto'],
+                troughcolor=colores_estado['fondo'],
+                thickness=8,
+            )
         estilo.configure('Estado.TLabel', background=SUPERFICIE, foreground=TEXTO_PRIMARIO,
                          font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'))
         estilo.configure('Hero.TFrame', background=SUPERFICIE)
@@ -783,18 +1107,21 @@ class PanelLotes(ttk.Frame):
 
     def _crear(self):
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(3, weight=1)
+        self.rowconfigure(4, weight=1)
 
         # ---------- Cabecera ----------
         cabecera = tarjeta(self, padding=(ESPACIO_M, ESPACIO_M))
         cabecera.grid(row=0, column=0, sticky='ew', pady=(0, ESPACIO_S))
         self._cabecera_panel = cabecera
         cabecera.columnconfigure(1, weight=1)
+        crear_icono(
+            cabecera, 'chart', color=TEXTO_PRIMARIO, size=30, fondo=SUPERFICIE,
+        ).grid(row=0, column=0, sticky='w', padx=(0, ESPACIO_S))
         ttk.Label(
-            cabecera, text='Panel de migraciones', style='Titulo.Panel.TLabel',
-        ).grid(row=0, column=0, sticky='w')
+            cabecera, text='Panel de migraciones', style='PanelHeading.TLabel',
+        ).grid(row=0, column=1, sticky='w')
         acciones_cabecera = ttk.Frame(cabecera, style='Tarjeta.TFrame')
-        acciones_cabecera.grid(row=0, column=1, rowspan=2, sticky='e')
+        acciones_cabecera.grid(row=0, column=2, sticky='e')
         ttk.Button(
             acciones_cabecera, text='Actualizar', style='Quiet.TButton',
             command=self.actualizar,
@@ -810,49 +1137,85 @@ class PanelLotes(ttk.Frame):
         )
         self.btn_nueva_migracion.pack(side='left')
 
+        self._flow_panel = tarjeta(
+            self, padding=(ESPACIO_M, ESPACIO_M),
+        )
+        self._flow_panel.grid(
+            row=1, column=0, sticky='ew', pady=(0, ESPACIO_S),
+        )
+        pasos_flujo = ttk.Frame(self._flow_panel, style='Tarjeta.TFrame')
+        pasos_flujo.pack(fill='x')
+        pasos_flujo.columnconfigure((0, 1, 2, 3), weight=1, uniform='pasos_flujo')
+        for indice, (titulo, detalle_paso) in enumerate((
+            ('Conecta el catálogo', 'Selecciona y revisa el archivo de origen.'),
+            ('Prepara equivalencias', 'Relaciona campos y valores del destino.'),
+            ('Ejecuta la migración', 'Guarda los registros por lotes.'),
+            ('Revisa los resultados', 'Atiende las fichas con incidencias.'),
+        ), start=1):
+            paso = ttk.Frame(
+                pasos_flujo, style='FlowStep.TFrame',
+                padding=(ESPACIO_M, ESPACIO_S),
+            )
+            paso.grid(
+                row=0, column=indice - 1, sticky='ew',
+                padx=(0 if indice == 1 else ESPACIO_S, 0),
+            )
+            paso.columnconfigure(1, weight=1)
+            ttk.Label(
+                paso, text=str(indice), style='FlowStepNumber.TLabel',
+            ).grid(row=0, column=0, rowspan=2, sticky='w', padx=(0, ESPACIO_S))
+            ttk.Label(
+                paso, text=titulo, style='FlowStepTitle.TLabel',
+                wraplength=230,
+            ).grid(row=0, column=1, sticky='w')
+            ttk.Label(
+                paso, text=detalle_paso, style='FlowStepHint.TLabel',
+                wraplength=230,
+            ).grid(row=1, column=1, sticky='w', pady=(ESPACIO_XS, 0))
+
         self.aviso = ttk.Label(
             self, text='Selecciona un lote para ver su estado y las acciones disponibles.',
             style='DemoNotice.TLabel',
         )
-        self.aviso.grid(row=1, column=0, sticky='ew', pady=(0, ESPACIO_M))
+        self.aviso.grid(row=2, column=0, sticky='ew', pady=(0, ESPACIO_M))
         self.aviso.grid_remove()
 
         # ---------- Navegación de contenido ----------
         self._vistas_contenido = {}
         self._vistas_botones = {}
         navegacion = tk.Frame(self, bg=FONDO)
-        navegacion.grid(row=2, column=0, sticky='ew', pady=(0, ESPACIO_S))
+        navegacion.grid(row=3, column=0, sticky='ew', pady=(0, ESPACIO_M))
         self._navegacion_panel = navegacion
         for clave, etiqueta, icono in (
             ('resumen', 'Resumen', 'chart'),
             ('historial', 'Historial', 'file'),
             ('analisis', 'Análisis', 'activity'),
         ):
-            elemento = tk.Frame(navegacion, bg=FONDO)
+            elemento = tk.Frame(navegacion, bg=SUPERFICIE)
             elemento.pack(side='left', padx=(0, ESPACIO_S))
-            indicador = tk.Frame(elemento, height=3, bg=FONDO)
+            indicador = tk.Frame(elemento, height=3, bg=BORDE)
             indicador.pack(side='bottom', fill='x')
             simbolo = crear_icono(
                 elemento, icono, color=TEXTO_SECUNDARIO,
-                size=17, fondo=FONDO,
+                size=19, fondo=SUPERFICIE,
             )
-            simbolo.pack(side='left', padx=(ESPACIO_S, 4), pady=ESPACIO_XS)
+            simbolo.pack(side='left', padx=(ESPACIO_M, ESPACIO_S), pady=ESPACIO_S)
             boton = tk.Button(
                 elemento, text=etiqueta,
                 command=lambda nombre=clave: self._mostrar_vista(nombre),
-                anchor='w', padx=6, pady=9, bd=0, relief='flat',
+                anchor='w', padx=ESPACIO_S, pady=ESPACIO_M, bd=0, relief='flat',
                 cursor='hand2', font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'),
-                bg=FONDO, fg=TEXTO_SECUNDARIO,
+                bg=SUPERFICIE, fg=TEXTO_SECUNDARIO,
                 activebackground=SUPERFICIE_ALT,
                 activeforeground=TEXTO_PRIMARIO, highlightthickness=0,
             )
-            boton.pack(side='left', padx=(0, ESPACIO_S))
+            boton.pack(side='left', padx=(0, ESPACIO_M))
             simbolo.bind('<Button-1>', lambda _evento, control=boton: control.invoke())
             self._vistas_contenido[clave] = None
             self._vistas_botones[clave] = (boton, indicador, simbolo)
 
         area_vistas = ttk.Frame(self, style='Panel.TFrame')
-        area_vistas.grid(row=3, column=0, sticky='nsew')
+        area_vistas.grid(row=4, column=0, sticky='nsew')
         area_vistas.columnconfigure(0, weight=1)
         area_vistas.rowconfigure(0, weight=1)
         self.resumen = ttk.Frame(area_vistas, style='Panel.TFrame')
@@ -865,62 +1228,97 @@ class PanelLotes(ttk.Frame):
         })
         for vista in self._vistas_contenido.values():
             vista.grid(row=0, column=0, sticky='nsew')
-        self._mostrar_vista('historial')
+        self._mostrar_vista('resumen')
 
         # -------- Pestaña: Resumen --------
-        self.resumen.columnconfigure(0, weight=1)
-        self.resumen.rowconfigure(2, weight=1)
+        self.resumen.columnconfigure(1, weight=2, uniform='resumen')
+        self.resumen.columnconfigure(0, weight=1, uniform='resumen')
+        self.resumen.rowconfigure(1, weight=1)
         self.metricas = {}
+        self.detalles_metricas = {}
+        estilo = ttk.Style(self)
         metricas_frame = ttk.Frame(self.resumen, style='Panel.TFrame')
-        metricas_frame.grid(row=0, column=0, sticky='ew', pady=(0, ESPACIO_M))
+        metricas_frame.grid(
+            row=0, column=0, columnspan=2, sticky='ew',
+            pady=(0, ESPACIO_M),
+        )
         for indice in range(4):
             metricas_frame.columnconfigure(indice, weight=1, uniform='metricas')
-        for indice, (clave, titulo) in enumerate((
-            ('total_lotes', 'LOTES REGISTRADOS'),
-            ('fichas_correctas', 'FICHAS GUARDADAS'),
-            ('ejemplares', 'EJEMPLARES'),
-            ('requieren_revision', 'REQUIEREN REVISIÓN'),
+        for indice, (clave, titulo, icono, color) in enumerate((
+            ('total_lotes', 'Lotes registrados', 'file', PRIMARIO),
+            ('fichas_correctas', 'Fichas guardadas', 'check', EXITO),
+            ('ejemplares', 'Ejemplares', 'database', PRIMARIO_HOVER),
+            ('requieren_revision', 'Requieren revisión', 'activity', ADVERTENCIA),
         )):
-            tarjeta_m = tarjeta(metricas_frame, padding=(ESPACIO_M, ESPACIO_M))
-            tarjeta_m.grid(
-                row=0, column=indice, sticky='ew',
-                padx=(0 if indice == 0 else ESPACIO_S, ESPACIO_S),
+            contenido = ttk.Frame(
+                metricas_frame, style='Tarjeta.TFrame',
+                padding=(ESPACIO_M, ESPACIO_M),
             )
-            ttk.Label(tarjeta_m, text=titulo, style='Tarjeta.TLabel').pack(anchor='w')
-            valor = ttk.Label(tarjeta_m, text='0', style='Numero.TLabel')
-            valor.pack(anchor='w', pady=(ESPACIO_XS, 0))
+            contenido.grid(
+                row=0, column=indice, sticky='nsew',
+                padx=(0 if indice == 0 else ESPACIO_XS,
+                      0 if indice == 3 else ESPACIO_XS),
+            )
+            contenido.columnconfigure(1, weight=1)
+            crear_icono(
+                contenido, icono, color=color, size=25, fondo=SUPERFICIE,
+            ).grid(row=0, column=0, rowspan=3, sticky='w', padx=(0, ESPACIO_S))
+            ttk.Label(
+                contenido, text=titulo, style='SummaryMetricLabel.TLabel',
+            ).grid(row=0, column=1, sticky='w')
+            estilo.configure(
+                f'{clave}.KpiValue.TLabel', background=SUPERFICIE,
+                foreground=color, font=(FUENTE, TAM_METRICA_VALOR + 4, 'bold'),
+            )
+            valor = ttk.Label(
+                contenido, text='0', style=f'{clave}.KpiValue.TLabel',
+            )
+            valor.grid(row=1, column=1, sticky='w', pady=(ESPACIO_XS, 0))
             self.metricas[clave] = valor
+            detalle = ttk.Label(
+                contenido, text='', style='SummaryMetricDetail.TLabel',
+            )
+            detalle.grid(row=2, column=1, sticky='w', pady=(ESPACIO_XS, 0))
+            self.detalles_metricas[clave] = detalle
 
-        self.lbl_lectura_rapida = ttk.Label(
-            self.resumen, style='Panel.TLabel', wraplength=1400, justify='left',
+        resumen_estado = seccion_tarjeta(self.resumen, 'Estado de los lotes')
+        resumen_estado.grid(
+            row=1, column=0, sticky='nsew', padx=(0, ESPACIO_S),
         )
-        self.lbl_lectura_rapida.grid(
-            row=1, column=0, sticky='ew', pady=(0, ESPACIO_M),
-        )
+        resumen_estado.columnconfigure(1, weight=1)
+        self.barras_estado = {}
+        for indice, estado in enumerate((
+            'en_proceso', 'en_espera', 'con_incidencias', 'detenido', 'concluido',
+        )):
+            colores_estado = COLORES_ESTADO_LOTE[estado]
+            chip = tk.Label(
+                resumen_estado, text=ESTADOS[estado],
+                background=colores_estado['fondo'],
+                foreground=colores_estado['texto'],
+                font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'),
+                padx=ESPACIO_S, pady=ESPACIO_XS,
+            )
+            chip.grid(row=indice, column=0, sticky='w', padx=(0, ESPACIO_S),
+                      pady=ESPACIO_XS)
+            barra = ttk.Progressbar(
+                resumen_estado, maximum=1,
+                style=f'{estado}.Horizontal.TProgressbar',
+            )
+            barra.grid(row=indice, column=1, sticky='ew', pady=ESPACIO_XS)
+            cantidad = ttk.Label(
+                resumen_estado, text='0', style='CardMetric.TLabel',
+                anchor='e', width=7,
+            )
+            cantidad.grid(row=indice, column=2, sticky='e', padx=(ESPACIO_S, 0))
+            self.barras_estado[estado] = (barra, cantidad)
 
         recientes = seccion_tarjeta(self.resumen, 'Actividad reciente')
-        recientes.grid(row=2, column=0, sticky='nsew', pady=(0, ESPACIO_M))
+        recientes.grid(row=1, column=1, sticky='nsew', padx=(ESPACIO_S, 0))
         recientes.columnconfigure(0, weight=1)
         recientes.rowconfigure(0, weight=1)
-        self.lista_recientes = ttk.Treeview(
-            recientes, columns=('estado', 'avance', 'fecha'),
-            show='tree headings', height=8, style='Lotes.Treeview',
-        )
-        self.lista_recientes.heading('#0', text='Lote / origen')
-        self.lista_recientes.heading('estado', text='Estado')
-        self.lista_recientes.heading('avance', text='Avance')
-        self.lista_recientes.heading('fecha', text='Última actualización')
-        self.lista_recientes.column('#0', width=460, minwidth=180, stretch=True)
-        self.lista_recientes.column('estado', width=145, anchor='center')
-        self.lista_recientes.column('avance', width=105, anchor='center')
-        self.lista_recientes.column('fecha', width=190, anchor='center')
+        self.lista_recientes = ttk.Frame(recientes, style='Tarjeta.TFrame')
         self.lista_recientes.grid(row=0, column=0, sticky='nsew')
-        recientes_scroll = ttk.Scrollbar(
-            recientes, orient='vertical', command=self.lista_recientes.yview,
-        )
-        recientes_scroll.grid(row=0, column=1, sticky='ns')
-        self.lista_recientes.configure(yscrollcommand=recientes_scroll.set)
-        self.lista_recientes.bind('<<TreeviewSelect>>', self._seleccionar_reciente)
+        self.lista_recientes.columnconfigure(0, weight=1)
 
         # -------- Pestaña: Análisis --------
         self.analisis_tab.columnconfigure(0, weight=1)
@@ -936,6 +1334,12 @@ class PanelLotes(ttk.Frame):
         )
         selector_grafico.pack(side='left')
         selector_grafico.bind('<<ComboboxSelected>>', lambda _evento: self._pintar_grafico())
+        self.btn_reporte_mensual = ttk.Button(
+            barra_analisis, text='Imprimir reporte',
+            style='Secondary.TButton',
+            command=self._imprimir_reporte_mensual,
+        )
+        self.btn_reporte_mensual.pack(side='right')
         tarjeta_grafico = tarjeta(
             self.analisis_tab, padding=(ESPACIO_M, ESPACIO_M),
         )
@@ -968,21 +1372,43 @@ class PanelLotes(ttk.Frame):
             'detalle': detalle,
         }
         listado.columnconfigure(0, weight=1)
-        listado.rowconfigure(1, weight=1)
+        listado.rowconfigure(3, weight=1)
+        encabezado_historial = ttk.Frame(listado, style='Tarjeta.TFrame')
+        encabezado_historial.grid(row=0, column=0, columnspan=2, sticky='ew',
+                                  pady=(0, ESPACIO_M))
+        encabezado_historial.columnconfigure(1, weight=1)
+        crear_icono(
+            encabezado_historial, 'file', color=TEXTO_PRIMARIO,
+            size=20, fondo=SUPERFICIE,
+        ).grid(row=0, column=0, rowspan=2, sticky='n', padx=(0, ESPACIO_S))
+        ttk.Label(
+            encabezado_historial, text='Historial de migraciones',
+            style='CardTitle.TLabel',
+        ).grid(row=0, column=1, sticky='w')
+        ttk.Label(
+            encabezado_historial,
+            text='Selecciona un lote y pulsa «Ver detalle» o haz doble clic para abrirlo.',
+            style='CardHint.TLabel',
+        ).grid(row=1, column=1, sticky='w', pady=(ESPACIO_XS, 0))
+        self.lbl_conteo_historial = ttk.Label(
+            encabezado_historial, text='0 lotes',
+            style='CardMetric.TLabel', anchor='e',
+        )
+        self.lbl_conteo_historial.grid(row=0, column=2, rowspan=2, sticky='e',
+                                       padx=(ESPACIO_M, 0))
         filtros = ttk.Frame(listado, style='Tarjeta.TFrame')
-        filtros.grid(row=0, column=0, columnspan=2, sticky='ew', pady=(0, ESPACIO_M))
-        filtros.columnconfigure(5, weight=1)
-        ttk.Label(filtros, text='Estado', style='Tarjeta.TLabel').grid(
+        filtros.grid(row=1, column=0, columnspan=2, sticky='ew', pady=(0, ESPACIO_M))
+        ttk.Label(filtros, text='Estado', style='FilterLabel.TLabel').grid(
             row=0, column=0, sticky='w', padx=(0, ESPACIO_XS),
         )
         combo = ttk.Combobox(
             filtros, textvariable=self.filtro,
             values=['Todos'] + list(ESTADOS.values()), state='readonly', width=12,
         )
-        combo.grid(row=0, column=1, sticky='w', padx=(0, ESPACIO_S))
+        combo.grid(row=1, column=0, sticky='w', padx=(0, ESPACIO_S))
         combo.bind('<<ComboboxSelected>>', lambda _: self._pintar_tabla())
-        ttk.Label(filtros, text='Periodo', style='Tarjeta.TLabel').grid(
-            row=0, column=2, sticky='w', padx=(0, ESPACIO_XS),
+        ttk.Label(filtros, text='Periodo', style='FilterLabel.TLabel').grid(
+            row=0, column=1, sticky='w', padx=(0, ESPACIO_XS),
         )
         combo_periodo = ttk.Combobox(
             filtros, textvariable=self.filtro_periodo,
@@ -990,10 +1416,10 @@ class PanelLotes(ttk.Frame):
                     'Últimos 30 días', 'Este año'),
             state='readonly', width=16,
         )
-        combo_periodo.grid(row=0, column=3, sticky='w', padx=(0, ESPACIO_S))
+        combo_periodo.grid(row=1, column=1, sticky='w', padx=(0, ESPACIO_S))
         combo_periodo.bind('<<ComboboxSelected>>', lambda _: self._pintar_tabla())
         control_detalle = ttk.Frame(filtros, style='Tarjeta.TFrame')
-        control_detalle.grid(row=0, column=8, sticky='e')
+        control_detalle.grid(row=1, column=6, sticky='e')
         crear_icono(
             control_detalle, 'file', color=TEXTO_PRIMARIO, size=16, fondo=SUPERFICIE,
         ).pack(side='left', padx=(0, ESPACIO_XS))
@@ -1003,7 +1429,7 @@ class PanelLotes(ttk.Frame):
         )
         self.btn_abrir_detalle.pack(side='left')
         control_revision = ttk.Frame(filtros, style='Tarjeta.TFrame')
-        control_revision.grid(row=0, column=9, sticky='e', padx=(ESPACIO_S, 0))
+        control_revision.grid(row=1, column=7, sticky='e', padx=(ESPACIO_S, 0))
         crear_icono(
             control_revision, 'search', color=TEXTO_PRIMARIO, size=16, fondo=SUPERFICIE,
         ).pack(side='left', padx=(0, ESPACIO_XS))
@@ -1012,13 +1438,13 @@ class PanelLotes(ttk.Frame):
             style='Secondary.TButton', command=self._revisar,
         )
         self.btn_revisar.pack(side='left')
-        ttk.Label(filtros, text='Buscar', style='Tarjeta.TLabel').grid(
-            row=0, column=4, sticky='w', padx=(0, ESPACIO_XS),
+        ttk.Label(filtros, text='Buscar lote u origen', style='FilterLabel.TLabel').grid(
+            row=0, column=2, sticky='w', padx=(0, ESPACIO_XS),
         )
-        entrada = ttk.Entry(filtros, textvariable=self.consulta, width=12)
-        entrada.grid(row=0, column=5, sticky='ew', padx=(0, ESPACIO_S))
-        ttk.Label(filtros, text='Ordenar', style='Tarjeta.TLabel').grid(
-            row=0, column=6, sticky='w', padx=(0, ESPACIO_XS),
+        entrada = ttk.Entry(filtros, textvariable=self.consulta)
+        entrada.grid(row=1, column=2, sticky='ew', padx=(0, ESPACIO_S))
+        ttk.Label(filtros, text='Ordenar por', style='FilterLabel.TLabel').grid(
+            row=0, column=3, sticky='w', padx=(0, ESPACIO_XS),
         )
         combo_orden = ttk.Combobox(
             filtros, textvariable=self.orden,
@@ -1026,9 +1452,29 @@ class PanelLotes(ttk.Frame):
                     'Mayor avance'),
             state='readonly', width=14,
         )
-        combo_orden.grid(row=0, column=7, sticky='w')
+        combo_orden.grid(row=1, column=3, sticky='w', padx=(0, ESPACIO_S))
         combo_orden.bind('<<ComboboxSelected>>', lambda _: self._pintar_tabla())
+        filtros.columnconfigure(2, weight=1)
         self.consulta.trace_add('write', lambda *_: self._pintar_tabla())
+        leyenda_estados = ttk.Frame(listado, style='Tarjeta.TFrame')
+        leyenda_estados.grid(
+            row=2, column=0, columnspan=2, sticky='ew',
+            pady=(0, ESPACIO_S),
+        )
+        ttk.Label(
+            leyenda_estados, text='Estados de los lotes',
+            style='FilterLabel.TLabel',
+        ).pack(side='left', padx=(0, ESPACIO_S))
+        for estado in (
+            'en_espera', 'en_proceso', 'con_incidencias', 'detenido', 'concluido',
+        ):
+            colores = COLORES_ESTADO_LOTE[estado]
+            tk.Label(
+                leyenda_estados, text=ESTADOS[estado],
+                background=colores['fondo'], foreground=colores['texto'],
+                font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'),
+                padx=ESPACIO_S, pady=ESPACIO_XS,
+            ).pack(side='left', padx=(0, ESPACIO_XS))
         self.tabla = ttk.Treeview(
             listado, columns=(
                 'lote', 'estado', 'avance', 'total', 'objetivo', 'migrados',
@@ -1049,17 +1495,20 @@ class PanelLotes(ttk.Frame):
                 columna, width=ancho, minwidth=minimo, stretch=columna == 'lote',
                 anchor='w' if columna == 'lote' else 'center',
             )
-        self.tabla.grid(row=1, column=0, sticky='nsew')
+        self.tabla.grid(row=3, column=0, sticky='nsew')
         scroll = ttk.Scrollbar(listado, orient='vertical', command=self.tabla.yview)
-        scroll.grid(row=1, column=1, sticky='ns')
+        scroll.grid(row=3, column=1, sticky='ns')
         self.tabla.configure(yscrollcommand=scroll.set)
         for estado, config in COLORES_ESTADO_LOTE.items():
-            self.tabla.tag_configure(estado, foreground=config['texto'])
+            self.tabla.tag_configure(
+                estado, foreground=config['texto'],
+                font=(FUENTE, TAM_CUERPO, 'bold'),
+            )
         self.tabla.bind('<<TreeviewSelect>>', self._seleccionar)
         self.tabla.bind('<Double-1>', lambda _evento: self._abrir_detalle())
         self.tabla.bind('<Return>', lambda _evento: self._abrir_detalle())
         self.sin_lotes = ttk.Label(listado, style='Tarjeta.TLabel', wraplength=900)
-        self.sin_lotes.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(ESPACIO_M, 0))
+        self.sin_lotes.grid(row=4, column=0, columnspan=2, sticky='ew', pady=(ESPACIO_M, 0))
 
         # -------- Detalle del lote: vistas internas sin ventanas emergentes --------
         detalle.columnconfigure(0, weight=1)
@@ -1293,20 +1742,29 @@ class PanelLotes(ttk.Frame):
         self._vistas_contenido[clave].tkraise()
         for nombre, (boton, indicador, simbolo) in self._vistas_botones.items():
             seleccionada = nombre == clave
-            fondo = SUPERFICIE if seleccionada else FONDO
-            color = TEXTO_PRIMARIO if seleccionada else TEXTO_SECUNDARIO
+            fondo = PRIMARIO if seleccionada else SUPERFICIE
+            color = TEXTO_INVERSO if seleccionada else TEXTO_SECUNDARIO
             boton.configure(
                 bg=fondo, fg=color,
                 font=(FUENTE, TAM_CAMPO_ETIQUETA,
-                      'bold' if seleccionada else 'normal'),
+                      'bold'),
+                activebackground=PRIMARIO_HOVER if seleccionada else SUPERFICIE_ALT,
+                activeforeground=TEXTO_INVERSO if seleccionada else TEXTO_PRIMARIO,
+                highlightthickness=1,
+                highlightbackground=PRIMARIO if seleccionada else BORDE,
+                highlightcolor=PRIMARIO_HOVER if seleccionada else BORDE,
             )
             boton.master.configure(bg=fondo)
-            indicador.configure(bg=PRIMARIO if seleccionada else FONDO)
+            indicador.configure(bg=PRIMARIO_HOVER if seleccionada else BORDE)
             colorear_icono(simbolo, color, fondo)
+        if clave == 'resumen':
+            self._flow_panel.grid()
+        else:
+            self._flow_panel.grid_remove()
         self._notificar_ruta()
 
     def ruta_actual(self):
-        vista = getattr(self, '_vista_actual', 'historial')
+        vista = getattr(self, '_vista_actual', 'resumen')
         nombres_vista = {
             'resumen': 'Resumen',
             'historial': 'Historial',
@@ -1357,7 +1815,7 @@ class PanelLotes(ttk.Frame):
         self.lotes = lotes_de_ejemplo() if self.demo.get() else self.listar()
         if self.demo.get():
             self.aviso.config(
-                text='MODO DEMOSTRACIÓN · Datos de ejemplo; no se ejecutan ni exportan migraciones reales.',
+                text='Modo de demostración · Datos de ejemplo; no se ejecutan ni exportan migraciones reales.',
             )
             self.aviso.grid()
         else:
@@ -1365,8 +1823,29 @@ class PanelLotes(ttk.Frame):
         resumen = resumir_lotes(self.lotes)
         for clave, etiqueta in self.metricas.items():
             etiqueta.config(text=f'{resumen[clave]:,}')
+        lotes_con_avance = sum(lote.procesados > 0 for lote in self.lotes)
+        lotes_con_fichas = sum(lote.correctos > 0 for lote in self.lotes)
+        lotes_con_ejemplares = sum(lote.ejemplares > 0 for lote in self.lotes)
+        detalles = {
+            'total_lotes': (
+                f'{lotes_con_avance:,} con avance · '
+                f'{len(self.lotes) - lotes_con_avance:,} sin iniciar'
+            ),
+            'fichas_correctas': f'Registros en {lotes_con_fichas:,} lotes',
+            'ejemplares': f'Presentes en {lotes_con_ejemplares:,} lotes',
+            'requieren_revision': (
+                f"{resumen['por_estado']['con_incidencias']:,} con incidencias · "
+                f"{resumen['por_estado']['detenido']:,} detenidos"
+            ),
+        }
+        for clave, texto in detalles.items():
+            self.detalles_metricas[clave].configure(text=texto)
+        total_lotes = max(len(self.lotes), 1)
+        for estado, (barra, cantidad) in self.barras_estado.items():
+            total_estado = resumen['por_estado'][estado]
+            barra.configure(maximum=total_lotes, value=total_estado)
+            cantidad.configure(text=f'{total_estado:,}')
         self.resumen_estadistico = resumen
-        self.lbl_lectura_rapida.config(text=self._texto_lectura_rapida(resumen))
         self._pintar_recientes()
         self.btn_exportar_historial.configure(
             state='normal' if (
@@ -1377,6 +1856,9 @@ class PanelLotes(ttk.Frame):
         exportacion_disponible = bool(
             not self.demo.get() and self.lotes
             and self.politica(None, False).get('exportar_historial')
+        )
+        self.btn_reporte_mensual.configure(
+            state='normal' if exportacion_disponible else 'disabled',
         )
         if exportacion_disponible:
             self.btn_exportar_historial.pack(side='left', padx=(0, ESPACIO_S))
@@ -1402,45 +1884,56 @@ class PanelLotes(ttk.Frame):
         self._pintar_tabla()
         self._pintar_detalle()
 
-    def _texto_lectura_rapida(self, resumen):
-        activos = resumen['por_estado']['en_proceso']
-        pendientes = sum(lote.pendientes for lote in self.lotes)
-        errores = sum(lote.errores for lote in self.lotes)
-        incidencias = sum(len(lote.incidencias) for lote in self.lotes)
-        procesados = sum(lote.procesados for lote in self.lotes)
-        correctos = resumen['fichas_correctas']
-        tasa = f'{correctos / procesados * 100:.1f} %' if procesados else 'Sin ejecuciones'
-        if not self.lotes:
-            return 'Aún no hay migraciones registradas. Inicia una nueva migración para ver aquí el estado general.'
-        return (
-            f'{activos} migraciones activas · {pendientes:,} fichas pendientes · '
-            f'{errores:,} rechazadas al migrar · {incidencias:,} incidencias en las muestras del historial · '
-            f'{tasa} de fichas convertidas sobre las procesadas.'
-        )
-
     def _pintar_recientes(self):
-        self.lista_recientes.delete(*self.lista_recientes.get_children())
+        for widget in self.lista_recientes.winfo_children():
+            widget.destroy()
         recientes = sorted(
             self.lotes,
             key=lambda lote: datetime.fromisoformat(lote.actualizado_en),
             reverse=True,
-        )[:8]
-        for lote in recientes:
-            self.lista_recientes.insert(
-                '', 'end', iid=lote.id,
-                text=f'{lote.id} · {os.path.basename(lote.fuente)}',
-                values=(
-                    ESTADOS[lote.estado], f'{lote.progreso:g} %',
-                    datetime.fromisoformat(lote.actualizado_en).strftime('%d/%m/%Y %H:%M'),
-                ),
-                tags=(lote.estado,),
-            )
-
-    def _seleccionar_reciente(self, _evento=None):
-        seleccion = self.lista_recientes.selection()
-        if not seleccion:
+        )[:4]
+        if not recientes:
+            ttk.Label(
+                self.lista_recientes,
+                text='Todavía no hay lotes. Inicia una migración para ver aquí su avance.',
+                style='CardHint.TLabel', wraplength=560,
+            ).grid(row=0, column=0, sticky='w', padx=ESPACIO_S, pady=ESPACIO_S)
             return
-        self.seleccionado = seleccion[0]
+        for indice, lote in enumerate(recientes):
+            fila = ttk.Frame(
+                self.lista_recientes, style='Recent.TFrame',
+                padding=(ESPACIO_S, ESPACIO_XS // 2),
+            )
+            fila.grid(row=indice, column=0, sticky='ew', pady=(0, ESPACIO_XS // 2))
+            fila.columnconfigure(0, weight=1)
+            ttk.Label(
+                fila, text=f'{lote.id} · {os.path.basename(lote.fuente)}',
+                style='RecentTitle.TLabel', wraplength=580,
+            ).grid(row=0, column=0, sticky='w', padx=(0, ESPACIO_S))
+            ttk.Label(
+                fila,
+                text=(
+                    f'{lote.progreso:g}% · '
+                    f'{datetime.fromisoformat(lote.actualizado_en).strftime("%d/%m %H:%M")}'
+                ),
+                style='RecentMeta.TLabel',
+            ).grid(row=0, column=1, sticky='w', padx=(ESPACIO_S, 0))
+            colores = COLORES_ESTADO_LOTE[lote.estado]
+            tk.Label(
+                fila, text=ESTADOS[lote.estado],
+                background=colores['fondo'], foreground=colores['texto'],
+                font=(FUENTE, TAM_CAMPO_ETIQUETA, 'bold'),
+                padx=ESPACIO_S, pady=ESPACIO_XS,
+            ).grid(row=0, column=2, sticky='e', padx=(ESPACIO_S, 0))
+            ttk.Button(
+                fila, text='Abrir', style='Quiet.TButton',
+                command=lambda identificador=lote.id: self._seleccionar_reciente(identificador),
+            ).grid(row=0, column=3, sticky='e', padx=(ESPACIO_S, 0))
+
+    def _seleccionar_reciente(self, identificador):
+        if not identificador:
+            return
+        self.seleccionado = identificador
         self.filtro.set('Todos')
         self.filtro_periodo.set('Todo el historial')
         self.orden.set('Más recientes')
@@ -1548,6 +2041,293 @@ class PanelLotes(ttk.Frame):
         except OSError as exc:
             messagebox.showerror('No se pudo exportar el historial', mensaje_error(exc, 'No se pudo guardar el historial. Elige una carpeta donde puedas guardar archivos y comprueba el espacio disponible.'), parent=self)
 
+    def _imprimir_reporte_mensual(self):
+        if (self.demo.get() or not self.lotes
+                or not self.politica(None, False).get('exportar_historial')):
+            return
+
+        meses = (
+            'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+            'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
+        )
+        ahora = datetime.now()
+        ventana = tk.Toplevel(self.winfo_toplevel())
+        ventana.title('Descargar reporte mensual')
+        ventana.transient(self.winfo_toplevel())
+        ventana.resizable(False, False)
+        contenido = ttk.Frame(
+            ventana, style='Tarjeta.TFrame',
+            padding=(ESPACIO_L, ESPACIO_M),
+        )
+        contenido.pack(fill='both', expand=True)
+        ttk.Label(
+            contenido, text='Reporte de actividad',
+            style='CardTitle.TLabel',
+        ).grid(row=0, column=0, sticky='w')
+        ttk.Label(
+            contenido,
+            text='Elige un periodo para revisar los movimientos de todos los lotes antes de descargar el PDF.',
+            style='CardHint.TLabel', wraplength=570,
+        ).grid(row=1, column=0, sticky='w', pady=(ESPACIO_XS, ESPACIO_M))
+
+        periodo = ttk.Frame(contenido, style='Tarjeta.TFrame')
+        periodo.grid(row=2, column=0, sticky='ew', pady=(0, ESPACIO_M))
+        ttk.Label(periodo, text='Mes', style='Field.TLabel').pack(
+            side='left', padx=(0, ESPACIO_XS),
+        )
+        mes_var = tk.StringVar(value=meses[ahora.month - 1])
+        selector_mes = ttk.Combobox(
+            periodo, textvariable=mes_var, values=meses,
+            state='readonly', width=15,
+        )
+        selector_mes.pack(side='left', padx=(0, ESPACIO_M))
+        ttk.Label(periodo, text='Año', style='Field.TLabel').pack(
+            side='left', padx=(0, ESPACIO_XS),
+        )
+        anio_var = tk.StringVar(value=str(ahora.year))
+        ttk.Entry(
+            periodo, textvariable=anio_var, width=8,
+        ).pack(side='left')
+
+        tarjetas = ttk.Frame(contenido, style='Tarjeta.TFrame')
+        tarjetas.grid(row=3, column=0, sticky='ew', pady=(0, ESPACIO_M))
+        metricas_vista = {}
+        for indice, (clave, titulo) in enumerate((
+            ('lotes', 'Lotes con actividad'),
+            ('eventos', 'Movimientos del mes'),
+            ('convertidas', 'Convertidas actuales*'),
+            ('incidencias', 'Incidencias actuales*'),
+        )):
+            tarjetas.columnconfigure(indice, weight=1, uniform='reporte')
+            tarjeta_metrica = ttk.Frame(
+                tarjetas, style='Tarjeta.TFrame',
+                padding=(ESPACIO_S, ESPACIO_S),
+                relief='solid', borderwidth=1,
+            )
+            tarjeta_metrica.grid(
+                row=0, column=indice, sticky='nsew',
+                padx=(0 if indice == 0 else ESPACIO_XS,
+                      0 if indice == 3 else ESPACIO_XS),
+            )
+            ttk.Label(
+                tarjeta_metrica, text=titulo, style='CardHint.TLabel',
+                wraplength=120,
+            ).pack(anchor='w')
+            valor = ttk.Label(
+                tarjeta_metrica, text='—', style='Numero.TLabel',
+            )
+            valor.pack(anchor='w', pady=(ESPACIO_XS, 0))
+            metricas_vista[clave] = valor
+
+        resumen_lotes = ttk.Label(
+            contenido, text='Lotes incluidos', style='Field.TLabel',
+        )
+        resumen_lotes.grid(row=4, column=0, sticky='w')
+        vista_lotes = ttk.Label(
+            contenido, text='Selecciona un mes para ver los lotes.',
+            style='CardHint.TLabel', wraplength=570, justify='left',
+        )
+        vista_lotes.grid(row=5, column=0, sticky='ew', pady=(ESPACIO_XS, ESPACIO_M))
+        estado_vista = tk.Label(
+            contenido, text='', anchor='w', justify='left',
+            wraplength=570, padx=ESPACIO_S, pady=ESPACIO_S,
+            background=SUPERFICIE_ALT, foreground=TEXTO_SECUNDARIO,
+            font=(FUENTE, TAM_CUERPO),
+        )
+        estado_vista.grid(row=6, column=0, sticky='ew')
+        ttk.Label(
+            contenido,
+            text='* Los datos de conversión e incidencias son el estado actual. El PDF se guardará en Descargas.',
+            style='CardHint.TLabel',
+        ).grid(row=7, column=0, sticky='w', pady=(ESPACIO_S, 0))
+
+        acciones = ttk.Frame(contenido, style='Tarjeta.TFrame')
+        acciones.grid(row=8, column=0, sticky='e', pady=(ESPACIO_M, 0))
+        ttk.Button(
+            acciones, text='Cancelar', style='Quiet.TButton',
+            command=ventana.destroy,
+        ).pack(side='left', padx=(0, ESPACIO_S))
+
+        def actualizar_vista(*_):
+            try:
+                anio = int(anio_var.get().strip())
+                if not 1 <= anio <= 9999:
+                    raise ValueError
+            except ValueError:
+                for etiqueta in metricas_vista.values():
+                    etiqueta.configure(text='—')
+                vista_lotes.configure(text='Escribe un año válido para consultar el periodo.')
+                estado_vista.configure(
+                    text='El año debe estar entre 1 y 9999.',
+                    background=ADVERTENCIA_SUAVE, foreground=ADVERTENCIA,
+                )
+                btn_descargar.configure(state='disabled')
+                return
+
+            mes = meses.index(mes_var.get()) + 1
+            try:
+                datos = datos_reporte_actividad_mensual(
+                    self.lotes, anio, mes,
+                )
+            except ValueError as exc:
+                for etiqueta in metricas_vista.values():
+                    etiqueta.configure(text='—')
+                vista_lotes.configure(text='No se pudo leer la actividad de los lotes.')
+                estado_vista.configure(
+                    text=str(exc),
+                    background=ERROR_SUAVE, foreground=ERROR,
+                )
+                btn_descargar.configure(state='disabled')
+                return
+
+            for clave, etiqueta in metricas_vista.items():
+                etiqueta.configure(text=f"{datos['resumen'][clave]:,}")
+            if not datos['eventos']:
+                vista_lotes.configure(text='No hay lotes con actividad registrada en este periodo.')
+                estado_vista.configure(
+                    text=f'No se puede generar el reporte: no hubo lotes con actividad en {mes_var.get()} {anio}. Prueba otro mes.',
+                    background=ADVERTENCIA_SUAVE, foreground=ADVERTENCIA,
+                )
+                btn_descargar.configure(state='disabled')
+                return
+
+            muestras = [
+                f'{lote.id} · {os.path.basename(lote.fuente)} · {ESTADOS[lote.estado]}'
+                for lote in datos['lotes'][:3]
+            ]
+            restantes = len(datos['lotes']) - len(muestras)
+            if restantes:
+                muestras.append(f'+ {restantes:,} lotes más')
+            vista_lotes.configure(text='\n'.join(muestras))
+            estado_vista.configure(
+                text=f'Listo: {datos["resumen"]["eventos"]:,} movimientos de {datos["resumen"]["lotes"]:,} lotes. El PDF incluirá el resumen actual y el detalle cronológico del mes.',
+                background=EXITO_SUAVE, foreground=EXITO,
+            )
+            btn_descargar.configure(state='normal')
+
+        def descargar_pdf():
+            try:
+                anio = int(anio_var.get().strip())
+            except ValueError:
+                actualizar_vista()
+                return
+            mes = meses.index(mes_var.get()) + 1
+            try:
+                datos = datos_reporte_actividad_mensual(
+                    self.lotes, anio, mes,
+                )
+            except ValueError as exc:
+                messagebox.showerror(
+                    'No se pudo leer la actividad', str(exc),
+                    parent=ventana,
+                )
+                return
+            if not datos['eventos']:
+                actualizar_vista()
+                return
+
+            carpeta_descargas = next(
+                (
+                    carpeta for carpeta in (
+                        Path.home() / 'Downloads',
+                        Path.home() / 'Descargas',
+                    )
+                    if carpeta.is_dir()
+                ),
+                None,
+            )
+            ruta_elegida_manualmente = False
+            if carpeta_descargas is None:
+                carpeta_descargas = Path.home() / 'Downloads'
+                try:
+                    carpeta_descargas.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    ruta_elegida = filedialog.asksaveasfilename(
+                        parent=ventana, title='Guardar reporte PDF',
+                        initialfile=f'Reporte_actividad_{anio}_{mes:02d}.pdf',
+                        defaultextension='.pdf',
+                        filetypes=[('Documento PDF', '*.pdf')],
+                    )
+                    if not ruta_elegida:
+                        return
+                    ruta_pdf = Path(ruta_elegida)
+                    if ruta_pdf.suffix.lower() != '.pdf':
+                        ruta_pdf = ruta_pdf.with_suffix('.pdf')
+                    ruta_elegida_manualmente = True
+                else:
+                    ruta_pdf = carpeta_descargas / (
+                        f'Reporte_actividad_{anio}_{mes:02d}.pdf'
+                    )
+            else:
+                ruta_pdf = carpeta_descargas / (
+                    f'Reporte_actividad_{anio}_{mes:02d}.pdf'
+                )
+            if not ruta_elegida_manualmente and ruta_pdf.exists():
+                copia = 2
+                while ruta_pdf.exists():
+                    ruta_pdf = carpeta_descargas / (
+                        f'Reporte_actividad_{anio}_{mes:02d}_{copia}.pdf'
+                    )
+                    copia += 1
+
+            estado_vista.configure(
+                text=f'Generando PDF en {ruta_pdf.parent}...',
+                background=INFO_SUAVE, foreground=INFO,
+            )
+            ventana.update_idletasks()
+            try:
+                crear_reporte_actividad_mensual_pdf(
+                    ruta_pdf, self.lotes, anio, mes,
+                )
+            except (OSError, ValueError, LayoutError) as exc:
+                messagebox.showerror(
+                    'No se pudo crear el PDF',
+                    f'No se pudo crear o guardar el reporte: {exc}',
+                    parent=ventana,
+                )
+                return
+
+            ventana.destroy()
+            try:
+                abierto = webbrowser.open(ruta_pdf.resolve().as_uri())
+            except (webbrowser.Error, OSError) as exc:
+                messagebox.showwarning(
+                    'PDF guardado',
+                    f'El PDF se guardó, pero no se pudo abrir automáticamente: {exc}\n\n{ruta_pdf}',
+                    parent=self,
+                )
+                return
+            if abierto:
+                messagebox.showinfo(
+                    'PDF listo',
+                    f'El reporte mensual se guardó y se abrió:\n{ruta_pdf}',
+                    parent=self,
+                )
+            else:
+                messagebox.showwarning(
+                    'PDF guardado',
+                    f'El PDF se guardó, pero no se pudo abrir automáticamente:\n{ruta_pdf}',
+                    parent=self,
+                )
+
+        btn_descargar = ttk.Button(
+            acciones, text='Descargar PDF', style='Primary.TButton',
+            command=descargar_pdf, state='disabled',
+        )
+        btn_descargar.pack(side='left')
+        selector_mes.bind('<<ComboboxSelected>>', actualizar_vista)
+        anio_var.trace_add('write', actualizar_vista)
+        actualizar_vista()
+        ventana.update_idletasks()
+        x = max(
+            0, (ventana.winfo_screenwidth() - ventana.winfo_reqwidth()) // 2,
+        )
+        y = max(
+            0, (ventana.winfo_screenheight() - ventana.winfo_reqheight()) // 2,
+        )
+        ventana.geometry(f'+{x}+{y}')
+        ventana.grab_set()
+
     def seleccionar_real(self, identificador):
         self.demo.set(False)
         self.filtro.set('Todos')
@@ -1562,7 +2342,10 @@ class PanelLotes(ttk.Frame):
         seleccion_anterior = self.seleccionado
         self.tabla.delete(*self.tabla.get_children())
         for estado, colores in COLORES_ESTADO_LOTE.items():
-            self.tabla.tag_configure(estado, foreground=colores['texto'])
+            self.tabla.tag_configure(
+                estado, foreground=colores['texto'],
+                font=(FUENTE, TAM_CUERPO, 'bold'),
+            )
         consulta = self.consulta.get().strip().casefold()
         visibles = []
         lotes_visibles = filtrar_lotes(
@@ -1591,12 +2374,28 @@ class PanelLotes(ttk.Frame):
                 self.tabla.selection_set(self.seleccionado)
         if self.seleccionado != seleccion_anterior:
             self._pintar_detalle()
-        self.sin_lotes.config(
-            text=('Aún no hay lotes. Ve a «Conexión» para revisar el archivo del catálogo.'
-                  if not self.lotes else
-                  f'{len(visibles)} de {len(self.lotes)} lotes visibles. '
-                  'Selecciona uno y pulsa «Ver detalle»; también puedes hacer doble clic.')
+        self.lbl_conteo_historial.configure(
+            text=f'{len(visibles)} de {len(self.lotes)} lotes',
         )
+        if not self.lotes:
+            mensaje_historial = (
+                'Todavía no hay migraciones registradas. Selecciona «Nueva migración» '
+                'para conectar el catálogo y comenzar.'
+            )
+        elif not visibles:
+            mensaje_historial = (
+                'No hay lotes que coincidan con estos filtros. Prueba otro estado, periodo o búsqueda.'
+            )
+        else:
+            mensaje_historial = (
+                'Selecciona un lote y pulsa «Ver detalle» para consultar sus resultados. '
+                'También puedes abrirlo con doble clic.'
+            )
+        self.sin_lotes.config(text=mensaje_historial)
+        if visibles:
+            self.sin_lotes.grid_remove()
+        else:
+            self.sin_lotes.grid()
 
     def _seleccionar(self, _evento=None):
         seleccion = self.tabla.selection()
@@ -1614,7 +2413,7 @@ class PanelLotes(ttk.Frame):
     def _pintar_detalle(self):
         lote = self.lote_actual()
         if lote is None:
-            self.identificador.config(text='NINGÚN LOTE SELECCIONADO')
+            self.identificador.config(text='Ningún lote seleccionado')
             self.nombre.config(text='Todo listo para comenzar')
             for etiqueta in (self.estado, self.etapa, self.conteos, self.siguiente, self.actualizado):
                 etiqueta.config(text='')
@@ -1842,6 +2641,7 @@ class PanelLotes(ttk.Frame):
             ventana.destroy()
             self._mostrar_pagina_historial('detalle')
             self._cabecera_panel.grid()
+            self._flow_panel.grid_remove()
             if self.demo.get():
                 self.aviso.grid()
             else:
@@ -3062,8 +3862,10 @@ class PanelLotes(ttk.Frame):
         )
         boton_siguiente.grid(row=0, column=2, sticky='e')
         self._cabecera_panel.grid_remove()
+        self._flow_panel.grid_remove()
         self.aviso.grid_remove()
         self._navegacion_panel.grid_remove()
+        self._mostrar_vista('historial')
         self._mostrar_pagina_historial('revision')
         cargar_pagina(0, inicial=registros)
         ventana.after_idle(lista_registros.focus_set)
