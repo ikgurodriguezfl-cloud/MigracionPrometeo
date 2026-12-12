@@ -90,6 +90,7 @@ class Lote:
     revision_confirmada_por: Optional[str] = None
     coleccion_id: Optional[str] = None
     numero_coleccion: Optional[str] = None
+    huella_respaldo: Optional[str] = None
 
     @property
     def procesados(self):
@@ -104,6 +105,10 @@ class Lote:
         return round(self.procesados * 100 / self.total_objetivo, 1) if self.total_objetivo else 0
 
     def validar(self, *, detalle=True):
+        if self.huella_respaldo is not None and (
+                not isinstance(self.huella_respaldo, str) or len(self.huella_respaldo) != 64
+                or any(c not in '0123456789abcdef' for c in self.huella_respaldo)):
+            raise ValueError('La huella del respaldo no es válida.')
         if self.estado not in ESTADOS or self.etapa not in ETAPAS:
             raise ValueError('Estado o etapa del lote no reconocido.')
         for campo in ('total_recibidos', 'total_objetivo', 'correctos', 'omitidos', 'errores', 'ejemplares'):
@@ -196,6 +201,7 @@ class Lote:
         del datos['bloqueos_marc']
         del datos['coleccion_id']
         del datos['numero_coleccion']
+        del datos['huella_respaldo']
         return datos
 
 
@@ -255,10 +261,20 @@ class HistorialLotes:
                                  'documento TEXT NOT NULL, PRIMARY KEY(lote, fecha))')
                 conexion.execute('CREATE TABLE IF NOT EXISTS constancias_revision (lote TEXT NOT NULL, '
                                  'fecha TEXT NOT NULL, pdf BLOB NOT NULL, vigente INTEGER NOT NULL, PRIMARY KEY(lote, fecha))')
+                conexion.execute('CREATE TABLE IF NOT EXISTS respaldos (lote TEXT PRIMARY KEY, sha256 TEXT NOT NULL)')
                 conexion.execute(
                     'CREATE TABLE IF NOT EXISTS resultados ('
                     'lote TEXT NOT NULL, posicion INTEGER NOT NULL, datos TEXT NOT NULL, '
                     'PRIMARY KEY (lote, posicion))'
+                )
+                conexion.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_convertidas_ficha "
+                    "ON resultados(lote, json_extract(datos, '$.id')) "
+                    "WHERE json_extract(datos, '$.estado')='Convertida'"
+                )
+                conexion.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_convertidas_posicion "
+                    "ON resultados(lote, posicion) WHERE json_extract(datos, '$.estado')='Convertida'"
                 )
             return conexion
         except Exception:
@@ -268,10 +284,12 @@ class HistorialLotes:
     def _cargar_incrementales(self):
         try:
             with closing(self._conexion_detalle()) as conexion:
-                lotes = [Lote(**json.loads(resumen), bloqueos_marc=bloqueos, coleccion_id=clave, numero_coleccion=numero)
-                         for resumen, bloqueos, clave, numero in conexion.execute(
-                    'SELECT l.resumen, v.bloqueos, c.coleccion_id, c.numero FROM lotes l '
-                    'LEFT JOIN validacion_marc v ON v.lote=l.id LEFT JOIN colecciones_lote c ON c.lote=l.id ORDER BY l.rowid'
+                lotes = [Lote(**json.loads(resumen), bloqueos_marc=bloqueos, coleccion_id=clave, numero_coleccion=numero,
+                              huella_respaldo=huella)
+                         for resumen, bloqueos, clave, numero, huella in conexion.execute(
+                    'SELECT l.resumen, v.bloqueos, c.coleccion_id, c.numero, r.sha256 FROM lotes l '
+                    'LEFT JOIN validacion_marc v ON v.lote=l.id LEFT JOIN colecciones_lote c ON c.lote=l.id '
+                    'LEFT JOIN respaldos r ON r.lote=l.id ORDER BY l.rowid'
                 )]
             for lote in lotes:
                 lote.validar(detalle=False)
@@ -313,6 +331,9 @@ class HistorialLotes:
                     conexion.execute('INSERT INTO colecciones_lote VALUES (?, ?, ?) ON CONFLICT(lote) '
                                      'DO UPDATE SET numero=excluded.numero',
                                      (lote.id, lote.coleccion_id, lote.numero_coleccion))
+                if lote.huella_respaldo:
+                    conexion.execute('INSERT OR IGNORE INTO respaldos (lote,sha256) VALUES (?,?)',
+                                     (lote.id, lote.huella_respaldo))
                 if lote.bloqueos_marc is not None:
                     conexion.execute('INSERT INTO validacion_marc (lote,bloqueos) VALUES (?, ?) ON CONFLICT(lote) '
                                      'DO UPDATE SET bloqueos=excluded.bloqueos', (lote.id, lote.bloqueos_marc))
@@ -471,6 +492,36 @@ class HistorialLotes:
                 return Lote(**datos['lote']), datos['revision']
         return lote, None
 
+    def preparar_exportacion(self, identificador):
+        """Devuelve el resumen y un lector diferido para los lotes con detalle en SQLite."""
+        with self._lock:
+            if identificador not in self._incrementales:
+                return self.obtener(identificador), None
+            lote = self.obtener(identificador, resumen=True)
+        return lote, self._filas_exportacion(lote)
+
+    def _filas_exportacion(self, lote):
+        conteos = dict.fromkeys(ESTADOS_FICHA, 0)
+        ultima = 0
+        with closing(self._conexion_detalle()) as conexion:
+            # Liberar la lectura de SQLite antes de esperar los bloques de MySQL.
+            while True:
+                filas = conexion.execute(
+                    'SELECT posicion, datos FROM resultados WHERE lote=? AND posicion>? '
+                    'ORDER BY posicion LIMIT 500', (lote.id, ultima)).fetchall()
+                if not filas:
+                    break
+                for posicion, datos in filas:
+                    if posicion != ultima + 1 or posicion > lote.procesados:
+                        raise ValueError('Las posiciones del historial no coinciden con el lote.')
+                    ultima = posicion
+                    fila = json.loads(datos)
+                    _validar_resultado(fila)
+                    conteos[fila['estado']] += 1
+                    yield fila
+        if list(conteos.values()) != [lote.correctos, lote.omitidos, lote.errores]:
+            raise ValueError('Los resultados por ficha no coinciden con los conteos del lote.')
+
     def pagina_convertidas(self, identificador, inicio, cantidad):
         """Lee sólo las referencias de la página, también para el historial anterior."""
         with self._lock:
@@ -602,7 +653,7 @@ class HistorialLotes:
             return copy.deepcopy(nuevo)
 
     def actualizar(self, identificador, *, filas=None, **cambios):
-        permitidos = {'estado', 'etapa', 'total_objetivo', 'destino', 'version_mapeo',
+        permitidos = {'estado', 'etapa', 'total_objetivo', 'destino', 'version_mapeo', 'huella_respaldo',
                       'huella_mapeo', 'correctos', 'omitidos', 'errores', 'ejemplares',
                       'fichas_correctas', 'incidencias', 'resultados', 'usuario',
                       'omitir_existentes', 'iniciado_en', 'bloqueos_marc',
@@ -614,6 +665,9 @@ class HistorialLotes:
             anterior = next((item for item in self._lotes if item.id == identificador), None)
             if anterior is None:
                 raise ValueError('No se encontró el lote solicitado.')
+            if 'huella_respaldo' in cambios and (anterior.huella_respaldo is not None
+                    or anterior.estado != 'en_espera' or identificador not in self._incrementales):
+                raise ValueError('La huella del respaldo solo se asigna al iniciar un lote incremental.')
             lote = copy.deepcopy(anterior)
             for campo, valor in cambios.items():
                 setattr(lote, campo, copy.deepcopy(valor))

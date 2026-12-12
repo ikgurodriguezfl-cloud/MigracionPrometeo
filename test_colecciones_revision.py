@@ -76,6 +76,7 @@ class ColeccionesRevisionTests(unittest.TestCase):
         app._navegar(app.frame_usuarios)
         app._navegar(app.frame_conexion)
         self.assertEqual(app.selector_coleccion.get(), '33')
+        app._mysql_validado = True
         with patch('gui_app.messagebox.showinfo'):
             app._guardar_config()
         config = json.loads(Path(app.config_path).read_text('utf8'))

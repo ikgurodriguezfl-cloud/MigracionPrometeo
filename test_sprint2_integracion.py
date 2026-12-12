@@ -36,6 +36,8 @@ class IntegracionSprint2Tests(unittest.TestCase):
             destino={'host': 'localhost', 'port': 3306, 'database': 'prueba'})
         self.app = MigracionApp.__new__(MigracionApp)
         self.app.historial_lotes = self.historial
+        self.app._mysql_guardado = dict(host='localhost', port=3306, database='prueba',
+                                         user='revisor', password='CLAVE_PRIVADA')
         self.app._eventos_ui = Queue()
         self.app._detencion_solicitada = Event()
         self.app.marc_converter = Mock()
@@ -142,6 +144,14 @@ class IntegracionSprint2Tests(unittest.TestCase):
             self.escritor.insertar_ejemplares_faltantes.call_count, 3,
         )
         self.escritor.insertar_registro_marc.assert_not_called()
+
+    def test_perdida_mysql_a_mitad_de_lote_conserva_pendientes(self):
+        self.escritor.insertar_registro_marc.side_effect = [1, OperationalError(2013, 'CLAVE_PRIVADA')]
+        lote = self.ejecutar()
+        self.assertEqual((lote.correctos, lote.errores, lote.pendientes), (1, 0, 2))
+        self.assertEqual(lote.estado, 'con_incidencias')
+        self.assertNotIn('CLAVE_PRIVADA', str(lote.incidencias))
+        self.assertEqual(self.escritor.insertar_registro_marc.call_count, 2)
 
     def test_error_por_registro_no_se_anuncia_como_concluido(self):
         self.escritor.insertar_registro_marc.side_effect = [1, ValueError('dato inválido'), 3]
@@ -282,6 +292,24 @@ class IntegracionSprint2Tests(unittest.TestCase):
         error.assert_not_called()
         self.escritor.obtener_copias.assert_called_once_with([1, 3])
         self.assertEqual(len(ElementTree.parse(ruta).getroot()), 2)
+
+    def test_exportar_admin_pide_clave_de_sesion_tras_denegacion_y_permite_cancelar(self):
+        self.app.perfil_usuario = 'Administracion'
+        self.app._politica_lote = Mock(return_value={'exportar': True})
+        self.app._writer_revision = Mock(return_value=self.escritor)
+        self.app._actualizar_panel = Mock()
+        self.app.root = Mock()
+        self.escritor.config = dict(user='operador', database='prueba')
+        self.escritor.connect.side_effect = OperationalError(1045, 'Acceso denegado')
+        ruta = Path(self.temporal.name) / 'lote.xml'
+        with patch('gui_app.filedialog.asksaveasfilename', return_value=str(ruta)), \
+                patch('gui_app.simpledialog.askstring', return_value=None) as pedir:
+            self.app._exportar_marcxml(self.lote.id)
+            callback, args = self.app._eventos_ui.get(timeout=5)
+            callback(*args)
+        self.assertEqual(pedir.call_args.kwargs['show'], '*')
+        self.assertFalse(self.app._exportando)
+        self.assertFalse(ruta.exists())
 
     def test_revision_consulta_solo_fichas_correctas_y_exige_permiso(self):
         lote = self.historial.actualizar(
@@ -726,8 +754,13 @@ class InterfazSprint2Tests(unittest.TestCase):
             raiz.withdraw()
             app = None
             try:
+                auth = Mock()
+                auth.get_profile.return_value = 'Administracion'
+                auth.get_username.return_value = 'admin'
+                auth.colecciones_disponibles_conexion.return_value = []
                 app = MigracionApp(
                     raiz, HistorialLotes(Path(carpeta) / 'lotes.json'),
+                    auth_service=auth, session_token='sesion',
                 )
                 app.var_access_path.set('')
                 self.assertIn('disabled', app.btn_revisar_access.state())
@@ -836,7 +869,7 @@ class InterfazSprint2Tests(unittest.TestCase):
                 else:
                     raiz.destroy()
 
-    def test_revision_puede_ver_fichas_en_otra_base_del_mismo_servidor(self):
+    def test_administracion_puede_ver_fichas_en_otra_base_del_mismo_servidor(self):
         with tempfile.TemporaryDirectory() as carpeta:
             historial = HistorialLotes(Path(carpeta) / 'lotes.json')
             lote = historial.recibir('copia.mdb', 1)
@@ -846,9 +879,9 @@ class InterfazSprint2Tests(unittest.TestCase):
                 destino={'host': 'localhost', 'port': 3306, 'database': 'base_del_lote'},
             )
             auth = Mock()
-            auth.get_profile.return_value = 'Revision'
+            auth.get_profile.return_value = 'Administracion'
+            auth.get_username.return_value = 'admin'
             auth.colecciones_disponibles_conexion.return_value = []
-            auth.get_username.return_value = 'revisora'
             raiz = tk.Tk()
             raiz.withdraw()
             config = {'mysql': {'host': 'localhost', 'port': 3306, 'database': 'base_guardada'}}
@@ -1415,6 +1448,7 @@ class InterfazSprint2Tests(unittest.TestCase):
                 lote = app.historial_lotes.obtener(app._lote_actual_id)
                 self.assertEqual(lote.version_mapeo, app.marc_converter.mapping_version)
                 self.assertRegex(lote.huella_mapeo, r'^[0-9a-f]{64}$')
+                self.assertRegex(lote.huella_respaldo, r'^[0-9a-f]{64}$')
                 self.assertNotIn('disabled', app.btn_detener.state())
                 self.assertNotIn('disabled', app.panel_lotes.btn_detener.state())
                 app.panel_lotes.btn_detener.invoke()

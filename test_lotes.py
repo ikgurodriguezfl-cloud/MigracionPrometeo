@@ -572,7 +572,7 @@ class LotesTests(unittest.TestCase):
 
     def test_actualizar_registro_marc_conserva_ejemplares_ya_guardados(self):
         cursor = MagicMock()
-        cursor.fetchone.return_value = {'id': 42}
+        cursor.fetchone.return_value = {'id': 42, 'estado': 'NUEVO'}
         writer = MySQLWriter({})
         writer._conn = MagicMock()
         writer.conn.cursor.return_value.__enter__.return_value = cursor
@@ -584,7 +584,7 @@ class LotesTests(unittest.TestCase):
         self.assertEqual(resultado, 42)
         consultas = [llamada.args[0] for llamada in cursor.execute.call_args_list]
         self.assertIn(
-            'SELECT id FROM registros_marc WHERE id_ficha_acceso = %s AND coleccion_id = %s FOR UPDATE',
+            'SELECT id, estado FROM registros_marc WHERE id_ficha_acceso = %s AND coleccion_id = %s FOR UPDATE',
             consultas,
         )
         self.assertTrue(any('UPDATE registros_marc SET id_control' in consulta for consulta in consultas))

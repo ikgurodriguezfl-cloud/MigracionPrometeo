@@ -15,7 +15,7 @@ def main():
     auth_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'auth.db')
     auth_service = AuthenticationService(auth_path)
     admin_password = os.environ.get('PROMETEO_ADMIN_PASSWORD')
-    if admin_password:
+    if admin_password and not auth_service.has_users():
         auth_service.ensure_admin(admin_password)
 
     def mostrar_login():
@@ -24,14 +24,10 @@ def main():
             widget.destroy()
 
         root.title('NexoMARC | Inicio de sesión')
-        try:
-            LoginScreen(root, auth_service=auth_service, on_login_success=ir_a_principal)
-        except TypeError as error:
-            if 'auth_service' not in str(error):
-                raise
-            LoginScreen(root, on_login_success=ir_a_principal)
+        LoginScreen(root, auth_service=auth_service, on_login_success=ir_a_principal)
 
-    def ir_a_principal(session_token=None):
+    def ir_a_principal(session_token):
+        auth_service.require_authenticated(session_token)
         # El atajo del login no debe reiniciar la aplicación al usar el panel.
         root.unbind('<Return>')
         # Limpiar todos los widgets de la ventana actual
@@ -42,17 +38,12 @@ def main():
         root.title('NexoMARC | Migración Access a MARC21 (Koha)')
 
         # Cargar la aplicacion principal
-        try:
-            app = MigracionApp(
-                root,
-                auth_service=auth_service,
-                session_token=session_token,
-                on_logout=mostrar_login,
-            )
-        except TypeError as error:
-            if 'auth_service' not in str(error):
-                raise
-            app = MigracionApp(root)
+        app = MigracionApp(
+            root,
+            auth_service=auth_service,
+            session_token=session_token,
+            on_logout=mostrar_login,
+        )
         root.protocol('WM_DELETE_WINDOW', app.cerrar)
 
     # Mostrar pantalla de inicio de sesion
