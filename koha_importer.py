@@ -13,6 +13,15 @@ class KohaResponseParser:
     """
 
     @staticmethod
+    def _resultado(estado):
+        valor = str(estado).strip().upper()
+        if valor in ('IMPORTED', 'ACEPTADO', 'OK', 'ADDED', 'SUCCESS', '1', 'UPDATED'):
+            return 'ACEPTADO'
+        if valor in ('REJECTED', 'RECHAZADO', 'ERROR', 'FAILED', 'FAILURE', '0'):
+            return 'RECHAZADO'
+        raise ValueError(f'Estado de Koha desconocido o ausente: {valor!r}. Revisa el reporte.')
+
+    @staticmethod
     def parsear_archivo(ruta_archivo: str) -> Tuple[List[Dict], int, int]:
         """
         Lee el archivo de respuesta de Koha y devuelve:
@@ -35,14 +44,17 @@ class KohaResponseParser:
         rechazados = 0
 
         with open(ruta, "r", encoding="utf-8-sig", newline="") as f:
-            lector = csv.DictReader(f, delimiter=delimitador)
+            lector = csv.DictReader(f, delimiter=delimitador, strict=True)
             if not lector.fieldnames:
                 raise ValueError("El archivo CSV de Koha está vacío o no tiene encabezados.")
 
             # Normalizar nombres de columnas habituales de reportes de etapa de Koha
             cols = {c.strip().lower(): c for c in lector.fieldnames}
+            if len(cols) != len(lector.fieldnames):
+                raise ValueError('El reporte de Koha contiene columnas repetidas.')
             col_id = (
-                cols.get("id_ficha")
+                cols.get("id_ficha_acceso")
+                or cols.get("id_ficha")
                 or cols.get("id_control")
                 or cols.get("001")
                 or cols.get("record_id")
@@ -75,15 +87,14 @@ class KohaResponseParser:
 
             for fila in lector:
                 raw_id = str(fila.get(col_id, "")).strip()
-                if not raw_id:
-                    continue
+                if None in fila or not raw_id:
+                    raise ValueError(f'Fila incompleta o desalineada en la línea {lector.line_num}.')
                 id_num = KohaResponseParser._extraer_entero(raw_id)
                 if id_num is None:
                     raise ValueError(f"Identificador de control no numérico en respuesta Koha: {raw_id!r}")
 
                 estado_raw = str(fila.get(col_status, "")).strip().upper()
-                es_aceptado = estado_raw in ("IMPORTED", "ACEPTADO", "OK", "ADDED", "SUCCESS", "1")
-                resultado = "ACEPTADO" if es_aceptado else "RECHAZADO"
+                resultado = KohaResponseParser._resultado(estado_raw)
 
                 biblionumber = None
                 if col_biblio and fila.get(col_biblio):
@@ -112,7 +123,7 @@ class KohaResponseParser:
 
     @staticmethod
     def _parsear_json(ruta: str) -> Tuple[List[Dict], int, int]:
-        with open(ruta, "r", encoding="utf-8") as f:
+        with open(ruta, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
 
         items = data.get("records", data) if isinstance(data, dict) else data
@@ -123,13 +134,14 @@ class KohaResponseParser:
         aceptados = 0
         rechazados = 0
         for item in items:
-            raw_id = str(item.get("id_ficha_acceso") or item.get("id_control") or item.get("001") or "").strip()
+            if not isinstance(item, dict):
+                raise ValueError('Cada registro de Koha debe ser un objeto JSON.')
+            raw_id = str(item.get("id_ficha_acceso", item.get("id_control", item.get("001", "")))).strip()
             id_num = KohaResponseParser._extraer_entero(raw_id)
             if id_num is None:
-                continue
-            estado_raw = str(item.get("resultado") or item.get("status") or "").strip().upper()
-            es_aceptado = estado_raw in ("IMPORTED", "ACEPTADO", "OK", "ADDED", "SUCCESS")
-            resultado = "ACEPTADO" if es_aceptado else "RECHAZADO"
+                raise ValueError(f'Identificador de Koha no válido: {raw_id!r}')
+            resultado = KohaResponseParser._resultado(item.get("resultado", item.get("status", item.get("estado"))))
+            es_aceptado = resultado == 'ACEPTADO'
             if es_aceptado:
                 aceptados += 1
             else:
@@ -195,5 +207,8 @@ class KohaResponseParser:
 
     @staticmethod
     def _extraer_entero(valor: str):
-        digitos = re.search(r"\d+", valor or "")
-        return int(digitos.group(0)) if digitos else None
+        texto = (valor or '').strip()
+        if not re.fullmatch(r'[0-9]{1,50}', texto):
+            return None
+        numero = int(texto)
+        return numero if numero <= 4294967295 else None

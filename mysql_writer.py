@@ -27,6 +27,8 @@ class MySQLWriter:
             charset=self.config.get('charset', 'utf8mb4'),
             cursorclass=pymysql.cursors.DictCursor,
             autocommit=False,
+            # Evitar recortes silenciosos si el servidor tiene un modo permisivo.
+            init_command="SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'STRICT_TRANS_TABLES')",
             connect_timeout=8,
             read_timeout=30,
             write_timeout=30,
@@ -157,7 +159,6 @@ class MySQLWriter:
                     INDEX idx_lote_ficha_fecha (lote_id, id_ficha_acceso, fecha)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             """)
-            # --- 1. AGREGAR DENTRO DE crear_tablas(self) EN mysql_writer.py ---
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS importaciones_koha (
                     id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
@@ -185,7 +186,34 @@ class MySQLWriter:
                     INDEX idx_ficha_koha (id_ficha_acceso)
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
             """)
+            self._verificar_tablas(cur)
         self.conn.commit()
+
+    @staticmethod
+    def _verificar_tablas(cur):
+        """Las tablas preexistentes pueden carecer de transacciones o claves únicas."""
+        tablas = ('registros_marc', 'ejemplares_marc', 'borradores_revision_marc',
+                  'correcciones_marc', 'observaciones_revision', 'log_migracion',
+                  'importaciones_koha', 'detalle_importacion_koha')
+        cur.execute(
+            'SELECT TABLE_NAME AS nombre, ENGINE AS motor FROM information_schema.TABLES '
+            'WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN %s', (tablas,))
+        motores = {fila['nombre'].lower(): fila['motor'] for fila in cur.fetchall()}
+        invalidas = [tabla for tabla in tablas if motores.get(tabla) != 'InnoDB']
+        if invalidas:
+            raise ValueError('No se puede garantizar la reversión. Revisa las tablas InnoDB: '
+                             + ', '.join(invalidas))
+        claves = {'registros_marc': 'id_ficha_acceso', 'ejemplares_marc': 'num_adqui',
+                  'importaciones_koha': 'lote_id'}
+        cur.execute(
+            'SELECT TABLE_NAME AS nombre, MIN(COLUMN_NAME) AS columna '
+            'FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() '
+            'AND TABLE_NAME IN %s AND NON_UNIQUE=0 GROUP BY TABLE_NAME, INDEX_NAME '
+            'HAVING COUNT(*)=1 AND COUNT(SUB_PART)=0', (tuple(claves),))
+        unicas = {(f['nombre'].lower(), (f['columna'] or '').lower()) for f in cur.fetchall()}
+        for tabla, columna in claves.items():
+            if (tabla, columna) not in unicas:
+                raise ValueError(f'Falta una clave única en {tabla}.{columna}. Revisa el esquema de destino.')
 
     def insertar_log(self, nivel: str, mensaje: str,
                      id_ficha: Optional[int] = None,
@@ -195,7 +223,8 @@ class MySQLWriter:
                 'INSERT INTO log_migracion (nivel, mensaje, id_ficha, id_ejemplar) VALUES (%s,%s,%s,%s)',
                 (nivel, mensaje, id_ficha, id_ejemplar),
             )
-        self.conn.commit()
+        if not self._en_transaccion_ficha:
+            self.conn.commit()
 
     def registrar_existe(self, id_ficha: int) -> bool:
         with self.conn.cursor() as cur:
@@ -205,17 +234,28 @@ class MySQLWriter:
     @contextmanager
     def transaccion_ficha(self):
         """Confirma la ficha junto con todos sus ejemplares."""
+        if self._en_transaccion_ficha:
+            raise RuntimeError('Ya hay una ficha en proceso.')
         conexion = self.conn
         self._en_transaccion_ficha = True
         try:
-            yield
-            conexion.commit()
-        except Exception:
             try:
-                conexion.rollback()
-            except pymysql.Error:
-                pass  # Una conexión perdida revierte la transacción en el servidor.
-            raise
+                yield
+            except BaseException:
+                try:
+                    conexion.rollback()
+                except Exception as error:
+                    raise pymysql.err.InterfaceError(
+                        'No se pudo confirmar la reversión. Verifica el destino antes de reintentar.'
+                    ) from error
+                raise
+            try:
+                conexion.commit()
+            except Exception as error:
+                # Si se perdió la respuesta, el servidor pudo haber aplicado el COMMIT.
+                raise pymysql.err.InterfaceError(
+                    'No se pudo confirmar el guardado. Verifica el destino antes de reintentar.'
+                ) from error
         finally:
             self._en_transaccion_ficha = False
 
@@ -236,13 +276,15 @@ class MySQLWriter:
                                  marcxml: str, iso2709: bytes) -> int:
         with self.conn.cursor() as cur:
             cur.execute(
-                'SELECT id FROM registros_marc '
+                'SELECT id, estado FROM registros_marc '
                 'WHERE id_ficha_acceso = %s FOR UPDATE',
                 (id_ficha,),
             )
             registro = cur.fetchone()
             if registro is None:
                 raise ValueError('No se encontró el registro MARC que se intentaba actualizar.')
+            if registro['estado'] == 'VALIDADO':
+                raise ValueError('La ficha ya tiene una corrección aprobada. Usa la revisión MARC para modificarla.')
             id_registro = registro['id']
             cur.execute(
                 "UPDATE registros_marc SET id_control = %s, marca_marcxml = %s, "
@@ -287,10 +329,13 @@ class MySQLWriter:
     @staticmethod
     def _valores_ejemplar(ejemplar, branch_koha, signatura):
         fecha = ejemplar.get('FechaIngreso')
+        numero = ejemplar.get('NumAdqui')
+        if numero is not None:
+            numero = str(numero).strip() or None
         if isinstance(fecha, datetime):
             fecha = fecha.date()
         return (
-            ejemplar.get('NumAdqui'),
+            numero,
             str(ejemplar.get('Biblioteca', ''))
             if ejemplar.get('Biblioteca') is not None else '',
             branch_koha,
@@ -305,14 +350,57 @@ class MySQLWriter:
     @staticmethod
     def _clave_ejemplar(valores):
         if valores[0] is not None:
-            return ('num_adqui', str(valores[0]))
+            return ('num_adqui', str(valores[0]).strip().casefold())
         return ('datos', *valores[1:])
 
-    def insertar_ejemplares_faltantes(self, id_ficha, ejemplares,
-                                      branch_mapping, signatura=None):
+    def completar_campos_952(self, id_ficha, origen, conversor, perfil):
+        """Añade ejemplares al MARC vigente sin reemplazar correcciones bibliográficas."""
+        if not self._en_transaccion_ficha:
+            raise RuntimeError('Se requiere una transacción de ficha.')
         with self.conn.cursor() as cur:
             cur.execute(
-                'SELECT id FROM registros_marc WHERE id_ficha_acceso = %s',
+                'SELECT marca_marcxml, marca_iso2709 FROM registros_marc '
+                'WHERE id_ficha_acceso=%s FOR UPDATE', (id_ficha,))
+            fila = cur.fetchone()
+        if not fila:
+            raise ValueError('La ficha ya no existe en el destino.')
+        actual, errores = inspeccionar_copias(fila['marca_marcxml'], fila['marca_iso2709'], perfil)
+        if actual is None or any(i.campo in ('MARCXML', 'ISO2709', 'MARCXML/ISO2709') for i in errores):
+            raise ValueError('Revisa el borrador o las copias MARC antes de agregar ejemplares.')
+
+        def clave(campo):
+            codigo = (campo.get('p') or '').strip().casefold()
+            return ('p', codigo) if codigo else ('sin_codigo', str(campo))
+
+        disponibles = Counter(clave(c) for c in actual.get_fields('952'))
+        nuevos = []
+        for campo in origen.get_fields('952'):
+            k = clave(campo)
+            if disponibles[k]:
+                disponibles[k] -= 1
+            else:
+                nuevos.append(campo)
+        if any(disponibles.values()):
+            raise ValueError('Los ejemplares MARC difieren del respaldo. Revisa los campos 952 antes de combinar.')
+        if not nuevos:
+            return False, []
+        for campo in nuevos:
+            actual.add_ordered_field(campo)
+        xml = conversor.record_a_marcxml(actual)
+        iso = conversor.record_a_iso2709(actual)
+        _, incidencias = inspeccionar_copias(xml, iso, perfil)
+        with self.conn.cursor() as cur:
+            # La ampliación del inventario no debe quitar la protección de un título aprobado.
+            cur.execute("UPDATE registros_marc SET marca_marcxml=%s, marca_iso2709=%s, "
+                        "estado=IF(estado='VALIDADO','VALIDADO','NUEVO') WHERE id_ficha_acceso=%s",
+                        (xml, iso, id_ficha))
+        return True, incidencias
+
+    def insertar_ejemplares_faltantes(self, id_ficha, ejemplares,
+                                      branch_mapping, signatura=None, *, verificar_origen=False):
+        with self.conn.cursor() as cur:
+            cur.execute(
+                'SELECT id FROM registros_marc WHERE id_ficha_acceso = %s FOR UPDATE',
                 (id_ficha,),
             )
             registro = cur.fetchone()
@@ -322,7 +410,7 @@ class MySQLWriter:
             cur.execute(
                 'SELECT num_adqui, biblioteca, branch_koha, volumen, ejemplar, '
                 'tomo, accesible, fecha_ingreso, signatura '
-                'FROM ejemplares_marc WHERE id_ficha_acceso = %s',
+                'FROM ejemplares_marc WHERE id_ficha_acceso = %s FOR UPDATE',
                 (id_ficha,),
             )
             existentes = cur.fetchall()
@@ -354,6 +442,8 @@ class MySQLWriter:
                 id_registro, id_ficha, ejemplar, branch_koha, signatura,
             )
             insertados += 1
+        if verificar_origen and any(conteo.values()):
+            raise ValueError('Hay ejemplares en MySQL ausentes del respaldo. Se conservó la ficha anterior.')
         return insertados, sucursales_sin_mapeo
 
     def registrar_observacion_revision(self, lote_id, id_ficha, usuario,
@@ -651,24 +741,35 @@ class MySQLWriter:
         if not resultados_registros:
             raise ValueError("El archivo de respuesta de Koha no contiene registros para conciliar.")
 
-        # Si conocemos las fichas aprobadas del lote, total_enviados es el total real enviado
-        total_enviados = (
-            len(fichas_enviadas_lote)
-            if fichas_enviadas_lote is not None and len(fichas_enviadas_lote) > 0
-            else len(resultados_registros)
-        )
+        if not fichas_enviadas_lote:
+            raise ValueError('Se necesitan los identificadores realmente enviados a Koha.')
+        total_enviados = len(fichas_enviadas_lote)
+        ids_koha = [r.get('id_ficha_acceso') for r in resultados_registros]
+        for valores in (fichas_enviadas_lote, ids_koha):
+            if any(type(i) is not int or not 0 <= i <= 4294967295 for i in valores):
+                raise ValueError('Identificador de ficha no válido.')
+            if len(set(valores)) != len(valores):
+                raise ValueError('Hay identificadores de ficha repetidos en la conciliación.')
+        if set(ids_koha).difference(fichas_enviadas_lote):
+            raise ValueError('La respuesta contiene fichas que no se enviaron en este lote.')
+        if any(r.get('resultado') not in ('ACEPTADO', 'RECHAZADO') for r in resultados_registros):
+            raise ValueError('Resultado de Koha desconocido.')
+        if any(type(n) is not int or n < 0 for n in (conteo_koha_aceptados, conteo_koha_rechazados)):
+            raise ValueError('Los conteos de Koha deben ser enteros no negativos.')
         aceptados_lista = sum(1 for r in resultados_registros if r['resultado'] == 'ACEPTADO')
         rechazados_lista = sum(1 for r in resultados_registros if r['resultado'] == 'RECHAZADO')
 
         # Verificar que cada ficha reportada por Koha exista en registros_marc
-        ids_koha = [r['id_ficha_acceso'] for r in resultados_registros]
-        marcadores = ','.join(['%s'] * len(ids_koha))
+        existentes_mysql = set()
         with self.conn.cursor() as cur:
-            cur.execute(
-                f"SELECT id_ficha_acceso FROM registros_marc WHERE id_ficha_acceso IN ({marcadores})",
-                tuple(ids_koha),
-            )
-            existentes_mysql = {row['id_ficha_acceso'] for row in cur.fetchall()}
+            for inicio in range(0, len(ids_koha), 500):
+                bloque = ids_koha[inicio:inicio + 500]
+                marcadores = ','.join(['%s'] * len(bloque))
+                cur.execute(
+                    f"SELECT id_ficha_acceso FROM registros_marc WHERE id_ficha_acceso IN ({marcadores})",
+                    tuple(bloque),
+                )
+                existentes_mysql.update(row['id_ficha_acceso'] for row in cur.fetchall())
 
         huerfanos = [fid for fid in ids_koha if fid not in existentes_mysql]
         if huerfanos:
@@ -723,12 +824,7 @@ class MySQLWriter:
                             reg.get('causa_rechazo'),
                         )
                     )
-                    # Actualizar estado en registros_marc si fue rechazado para trazabilidad
-                    if reg['resultado'] == 'RECHAZADO':
-                        cur.execute(
-                            "UPDATE registros_marc SET estado = 'ERROR' WHERE id_ficha_acceso = %s",
-                            (reg['id_ficha_acceso'],)
-                        )
+                    # El resultado pertenece al envío. El MARC vigente pudo cambiar desde entonces.
 
                 cur.execute(
                     "INSERT INTO log_migracion (nivel, mensaje) VALUES (%s, %s)",

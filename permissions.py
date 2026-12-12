@@ -10,6 +10,7 @@ MATRIZ_PERMISOS = {
     "iniciar_nueva_migracion": ["Ejecucion", "Administracion"],
     "validar_access": ["Ejecucion", "Administracion"],
     "validar_mysql": ["Ejecucion", "Administracion"],
+    "administrar_destino_mysql": ["Administracion"],
     "editar_configuracion": ["Ejecucion", "Administracion"],
     "iniciar_conversion": ["Ejecucion", "Administracion"],
     "detener_conversion": ["Ejecucion", "Administracion"],

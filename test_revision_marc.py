@@ -254,6 +254,59 @@ class RevisionMarcTests(unittest.TestCase):
             Subfield('a', r'Nota A | B con ruta C:\sitio'), Subfield('5', 'MX')])
         self.assertEqual(parsear_subcampos(texto_subcampos(campo)), campo.subfields)
 
+    def test_exportacion_incremental_por_bloques_y_exclusiones(self):
+        with TemporaryDirectory() as td:
+            h = HistorialLotes(Path(td) / 'historial.json')
+            lote = h.recibir('prueba.mdb', 103, incremental=True)
+            filas = [dict(id=i, estado='Convertida', titulo='Prueba', motivos=[], referencia=str(i))
+                     for i in range(1, 104)]
+            filas[1].update(estado='Omitida', motivos=['Ya existente'])
+            filas[3].update(estado='Rechazada', motivos=['=prueba'])
+            h.actualizar(lote.id, filas=filas, estado='con_incidencias', etapa='revision',
+                         correctos=101, omitidos=1, errores=1)
+            writer = Mock()
+            writer.obtener_copias.side_effect = lambda ids: [copias(ficha(i), i) for i in ids]
+            destino = Path(td) / 'salida.zip'
+            with patch.object(h, '_detalle', side_effect=AssertionError('Carga completa')):
+                resumen, lector = h.preparar_exportacion(lote.id)
+                resultado = exportar_lote(destino, resumen, writer, resultados=lector)
+            self.assertEqual(resultado, (101, 0, 1))
+            self.assertEqual([len(c.args[0]) for c in writer.obtener_copias.call_args_list], [100, 1])
+            with ZipFile(destino) as archivo:
+                filas_csv = list(csv.reader(StringIO(archivo.read('exclusiones.csv').decode('utf-8-sig'))))
+                self.assertEqual(filas_csv[1:], [['2', 'Omitida', 'Ya existente'], ['4', 'Rechazada', "'=prueba"]])
+                self.assertEqual(len(parse_xml_to_array(BytesIO(archivo.read('registros.xml')))), 101)
+
+    def test_exportacion_legacy_sin_detalle(self):
+        from types import SimpleNamespace
+        lote = SimpleNamespace(pendientes=0, fichas_correctas=[1], correctos=1, errores=0)
+        writer = Mock()
+        writer.obtener_copias.return_value = [copias(ficha(), 1)]
+        with TemporaryDirectory() as td:
+            destino = Path(td) / 'anterior.mrc'
+            self.assertEqual(exportar_lote(destino, lote, writer), (1, 0, 0))
+            self.assertEqual(len(list(MARCReader(destino.read_bytes()))), 1)
+
+    def test_historial_truncado_no_sustituye_exportacion_anterior(self):
+        with TemporaryDirectory() as td:
+            h = HistorialLotes(Path(td) / 'historial.json')
+            lote = h.recibir('prueba.mdb', 2, incremental=True)
+            filas = [dict(id=i, estado='Convertida', titulo='Prueba', motivos=[], referencia=str(i))
+                     for i in (1, 2)]
+            h.actualizar(lote.id, filas=filas, estado='concluido', etapa='finalizado', correctos=2)
+            conexion = h._conexion_detalle()
+            try:
+                with conexion:
+                    conexion.execute('DELETE FROM resultados WHERE posicion=2')
+            finally:
+                conexion.close()
+            destino = Path(td) / 'salida.xml'
+            destino.write_bytes(b'anterior')
+            resumen, lector = h.preparar_exportacion(lote.id)
+            with self.assertRaisesRegex(ValueError, 'conteos'):
+                exportar_lote(destino, resumen, Mock(), resultados=lector)
+            self.assertEqual(destino.read_bytes(), b'anterior')
+
     def test_exportacion_atomica_y_lista_completa_de_exclusiones(self):
         valid = ficha()
         bloqueada = ficha(2)

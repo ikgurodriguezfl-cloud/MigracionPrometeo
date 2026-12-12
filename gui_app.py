@@ -1,7 +1,8 @@
 """Interfaz grafica de la migracion Prometeo Access -> MySQL MARC21 -> Koha."""
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox, simpledialog
-from pymysql.err import OperationalError
+from pymysql.err import OperationalError, InterfaceError, ProgrammingError
+from configuracion import leer_configuracion, guardar_ajustes, validar_puerto
 import json
 import os
 import sqlite3
@@ -13,7 +14,7 @@ from typing import Optional, Dict, Any, List
 
 from auth import AuthenticationService
 from avisos import AvisoUsuario, mensaje_error
-from access_reader import AccessReader
+from access_reader import AccessReader, huella_respaldo
 from marc_converter import MarcConverter
 from validacion_marc import ERROR as ERROR_MARC, Incidencia, cargar_framework, inspeccionar_copias, validar_ficha
 from exportacion_marc import exportar_lote
@@ -96,6 +97,7 @@ class MigracionApp:
 
         self.config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json')
         self.config = self.cargar_config()
+        self._mysql_guardado = dict(self.config.get('mysql', {}))
         self.ediciones_dewey = {'Sin confirmar': '', 'Completa': '0', 'Abreviada': '1'}
         self.ruta_framework = self.config.get("framework_koha_csv", "")
         self._exportando = False
@@ -270,8 +272,9 @@ class MigracionApp:
         self._crear_pestana_migracion()
         self._crear_pestana_config()
         self._crear_pestana_usuarios()
-        for variable in (self.entry_host, self.entry_port, self.entry_user, self.entry_pass, self.entry_db):
-            variable.trace_add('write', self._cambio_configuracion_mysql)
+        if self._administra_destino():
+            for variable in (self.entry_host, self.entry_port, self.entry_user, self.entry_pass, self.entry_db):
+                variable.trace_add('write', self._cambio_configuracion_mysql)
         self.pagina_actual = self.panel_lotes
         self.panel_lotes.tkraise()
         self._actualizar_navegacion_secuencial()
@@ -746,42 +749,20 @@ class MigracionApp:
         lbl_mysql.grid(row=0, column=1, sticky='nsew', padx=(ESPACIO_S, 0))
         lbl_mysql.columnconfigure(1, weight=1)
         lbl_mysql.columnconfigure(3, weight=1)
-        ttk.Label(
-            lbl_mysql,
-            text='Indica dónde se guardarán los registros.',
-            style='CardHint.TLabel',
-        ).grid(row=0, column=0, columnspan=4, sticky='w', padx=4, pady=(0, ESPACIO_XS))
-
-        self.entry_host = self._campo(lbl_mysql, 1, 0, 'Servidor', self.config.get('mysql', {}).get('host', 'localhost'))
-        self.entry_port = self._campo(lbl_mysql, 1, 1, 'Puerto', str(self.config.get('mysql', {}).get('port', 3306)), ancho=8)
-        self.entry_user = self._campo(lbl_mysql, 2, 0, 'Usuario', self.config.get('mysql', {}).get('user', 'root'))
-        ttk.Label(lbl_mysql, text='Contraseña', style='Field.TLabel').grid(
-            row=2, column=2, sticky='w', padx=(4, 8), pady=7,
-        )
-        self.entry_pass = tk.StringVar(
-            value=self.config.get('mysql', {}).get('password', ''),
-        )
-        self.entry_pass_widget = ttk.Entry(
-            lbl_mysql, textvariable=self.entry_pass, show='*',
-        )
-        self.entry_pass_widget.grid(
-            row=2, column=3, sticky='ew', padx=(0, 14), pady=7,
-        )
-        self.entry_db = self._campo(
-            lbl_mysql, 4, 0, 'Base de datos',
-            self.config.get('mysql', {}).get('database', 'prometeo_marc'),
-        )
-        self.var_mostrar_password_mysql = tk.BooleanVar(value=False)
-        self.chk_mostrar_password_mysql = ttk.Checkbutton(
-            lbl_mysql, text='Mostrar contraseña',
-            variable=self.var_mostrar_password_mysql,
-            command=lambda: self.entry_pass_widget.configure(
-                show='' if self.var_mostrar_password_mysql.get() else '*',
-            ),
-        )
-        self.chk_mostrar_password_mysql.grid(
-            row=3, column=2, columnspan=2, sticky='w', padx=4,
-        )
+        if self._administra_destino():
+            self._crear_editor_mysql(lbl_mysql)
+        else:
+            ttk.Label(
+                lbl_mysql, text='Destino administrado por la biblioteca',
+                style='Field.TLabel',
+            ).grid(row=0, column=0, columnspan=4, sticky='w', padx=4, pady=7)
+            destino = self._destino_actual()
+            texto = (f"Base de datos: {destino['database']}\n"
+                     'Puedes comprobar la conexión. Solo Administración puede cambiar el destino.'
+                     if destino else 'Pide a Administración que configure y guarde el destino de MySQL.')
+            ttk.Label(
+                lbl_mysql, text=texto, style='CardHint.TLabel', wraplength=390, justify='left',
+            ).grid(row=1, column=0, columnspan=4, sticky='w', padx=4, pady=7)
         nota_destino = ttk.Frame(lbl_mysql, style='Tarjeta.TFrame')
         nota_destino.grid(
             row=5, column=0, columnspan=4, sticky='w',
@@ -829,6 +810,44 @@ class MigracionApp:
             command=self._continuar_a_configuracion, state='disabled',
         )
         self.btn_siguiente_config.pack(anchor='e')
+
+    def _crear_editor_mysql(self, lbl_mysql):
+        ttk.Label(
+            lbl_mysql,
+            text='Indica dónde se guardarán los registros.',
+            style='CardHint.TLabel',
+        ).grid(row=0, column=0, columnspan=4, sticky='w', padx=4, pady=(0, ESPACIO_XS))
+
+        self.entry_host = self._campo(lbl_mysql, 1, 0, 'Servidor', self.config.get('mysql', {}).get('host', 'localhost'))
+        self.entry_port = self._campo(lbl_mysql, 1, 1, 'Puerto', str(self.config.get('mysql', {}).get('port', 3306)), ancho=8)
+        self.entry_user = self._campo(lbl_mysql, 2, 0, 'Usuario', self.config.get('mysql', {}).get('user', 'root'))
+        ttk.Label(lbl_mysql, text='Contraseña', style='Field.TLabel').grid(
+            row=2, column=2, sticky='w', padx=(4, 8), pady=7,
+        )
+        self.entry_pass = tk.StringVar(
+            value=self.config.get('mysql', {}).get('password', ''),
+        )
+        self.entry_pass_widget = ttk.Entry(
+            lbl_mysql, textvariable=self.entry_pass, show='*',
+        )
+        self.entry_pass_widget.grid(
+            row=2, column=3, sticky='ew', padx=(0, 14), pady=7,
+        )
+        self.entry_db = self._campo(
+            lbl_mysql, 4, 0, 'Base de datos',
+            self.config.get('mysql', {}).get('database', 'prometeo_marc'),
+        )
+        self.var_mostrar_password_mysql = tk.BooleanVar(value=False)
+        self.chk_mostrar_password_mysql = ttk.Checkbutton(
+            lbl_mysql, text='Mostrar contraseña',
+            variable=self.var_mostrar_password_mysql,
+            command=lambda: self.entry_pass_widget.configure(
+                show='' if self.var_mostrar_password_mysql.get() else '*',
+            ),
+        )
+        self.chk_mostrar_password_mysql.grid(
+            row=3, column=2, columnspan=2, sticky='w', padx=4,
+        )
 
     def _establecer_estado_conexion(self, marco, icono, etiqueta, texto, tipo):
         colores = {
@@ -1257,21 +1276,22 @@ class MigracionApp:
         self.btn_siguiente_migracion.pack(side='right')
 
     def cargar_config(self) -> Dict:
-        if os.path.exists(self.config_path):
-            try:
-                with open(self.config_path, 'r', encoding='utf-8') as f:
-                    return json.load(f)
-            except Exception:
-                return {}
-        return {}
+        try:
+            return leer_configuracion(self.config_path)
+        except (OSError, ValueError):
+            messagebox.showwarning('Configuración no disponible',
+                'No se pudo leer config.json. Revisa el archivo antes de guardar cambios. '
+                'Se usarán los valores predeterminados.')
+            return {}
 
     def _cargar_config_en_ui(self):
         self.var_access_path.set(self.config.get('access', {}).get('path', ''))
-        self.entry_host.set(self.config.get('mysql', {}).get('host', 'localhost'))
-        self.entry_port.set(str(self.config.get('mysql', {}).get('port', 3306)))
-        self.entry_user.set(self.config.get('mysql', {}).get('user', 'root'))
-        self.entry_pass.set(self.config.get('mysql', {}).get('password', ''))
-        self.entry_db.set(self.config.get('mysql', {}).get('database', 'prometeo_marc'))
+        if self._administra_destino():
+            self.entry_host.set(self.config.get('mysql', {}).get('host', 'localhost'))
+            self.entry_port.set(str(self.config.get('mysql', {}).get('port', 3306)))
+            self.entry_user.set(self.config.get('mysql', {}).get('user', 'root'))
+            self.entry_pass.set(self.config.get('mysql', {}).get('password', ''))
+            self.entry_db.set(self.config.get('mysql', {}).get('database', 'prometeo_marc'))
 
         self.var_item_type_bib.set(self.config.get(
             'item_type_bib', self.marc_converter.item_type_bib))
@@ -1333,20 +1353,18 @@ class MigracionApp:
         except ValueError as exc:
             messagebox.showerror('Revisa las equivalencias', mensaje_error(exc, 'Revisa las equivalencias de bibliotecas y estados. Cada valor debe tener una opción de destino.'))
             return
-        # Recopila los valores visibles y los persiste como JSON.
+        if self._administra_destino() and not self._mysql_validado:
+            messagebox.showwarning('Destino pendiente', 'Comprueba la conexión de MySQL antes de guardarla.')
+            return
+        if not self._destino_actual():
+            messagebox.showwarning('Destino pendiente', 'Pide a Administración que guarde la conexión de MySQL.')
+            return
         config = {
             'access': {
                 'path': self.var_access_path.get(),
                 'driver': '{Microsoft Access Driver (*.mdb, *.accdb)}',
             },
-            'mysql': {
-                'host': self.entry_host.get(),
-                'port': int(self.entry_port.get() or 3306),
-                'user': self.entry_user.get(),
-                'password': self.entry_pass.get(),
-                'database': self.entry_db.get(),
-                'charset': 'utf8mb4',
-            },
+            'mysql': self._conexion_mysql(),
             'koha_branch_mapping': branch_mapping,
             'framework_koha_csv': self.ruta_framework,
             'edicion_dewey': self.ediciones_dewey[self.edicion_dewey.get()],
@@ -1357,11 +1375,15 @@ class MigracionApp:
             'holdingbranch': self.entry_holdingbranch.get(),
         }
         try:
-            with open(self.config_path, 'w', encoding='utf-8') as f:
-                json.dump(config, f, indent=2, ensure_ascii=False)
+            perfil = self.auth_service.get_profile(self.session_token) if self.auth_service else self.perfil_usuario
+            guardar_ajustes(self.config_path, config, perfil)
+            if self._administra_destino():
+                self._mysql_guardado = dict(config['mysql'])
             self.config = config
             self._configuracion_confirmada = True
-            messagebox.showinfo('Configuración guardada', 'Los cambios de configuración se guardaron.')
+            messagebox.showinfo('Configuración guardada',
+                'Se guardó el destino para los usuarios de este perfil de Windows.'
+                if self._administra_destino() else 'Se guardó la preparación sin cambiar el destino de MySQL.')
             self.log('Configuracion guardada.')
             self._actualizar_panel()
         except Exception as e:
@@ -1417,20 +1439,43 @@ class MigracionApp:
         except OSError:
             return None
 
+    def _administra_destino(self):
+        return tiene_permiso(self.perfil_usuario, 'administrar_destino_mysql')
+
     def _destino_actual(self):
         try:
-            return {'host': self.entry_host.get().strip(), 'port': int(self.entry_port.get() or 3306),
-                    'database': self.entry_db.get().strip()}
+            if self._administra_destino():
+                if not hasattr(self, 'entry_db'):
+                    return {}
+                return {'host': self.entry_host.get().strip(), 'port': validar_puerto(self.entry_port.get() or 3306),
+                        'database': self.entry_db.get().strip()}
+            mysql = getattr(self, '_mysql_guardado', {})
+            if mysql.get('credencial_invalida') or not all(
+                    isinstance(mysql.get(k), str) and mysql[k].strip() for k in ('host', 'user', 'database')):
+                return {}
+            return {'host': mysql['host'].strip(), 'port': validar_puerto(mysql.get('port', 3306)),
+                    'database': mysql['database'].strip()}
         except ValueError:
             return {}
+
+    def _conexion_mysql(self):
+        destino = self._destino_actual()
+        if not destino:
+            raise ValueError('Pide a Administración que configure el destino de MySQL.')
+        if self._administra_destino():
+            usuario, clave = self.entry_user.get().strip(), self.entry_pass.get()
+        else:
+            usuario = self._mysql_guardado['user']
+            clave = self._mysql_guardado.get('password', '')
+        return {**destino, 'user': usuario, 'password': clave, 'charset': 'utf8mb4'}
 
     def _politica_lote(self, lote, demostracion=False):
         firma = self._firma_access(self.var_access_path.get().strip()) if hasattr(self, 'var_access_path') else None
         validado = bool(lote and firma and self._validacion_access == firma
                         and os.path.normcase(os.path.abspath(lote.fuente)) == firma[0])
-        destino = self._destino_actual() if hasattr(self, 'entry_host') else {}
+        destino = self._destino_actual()
         politica = acciones_lote(lote, ocupado=self.migracion_en_curso, fuente_validada=validado,
-                                 destino_coincide=bool(lote and lote.destino == destino), demostracion=demostracion,
+                                 destino_coincide=bool(lote and destino and lote.destino == destino), demostracion=demostracion,
                                  lote_activo_id=self._lote_actual_id, detencion_solicitada=self._detencion_solicitada.is_set())
         puede_revisar = tiene_permiso(self.perfil_usuario, 'revision_muestra')
         politica['revision'] = politica['revision'] and puede_revisar
@@ -1444,7 +1489,7 @@ class MigracionApp:
             host = lote.destino.get('host')
             puerto = lote.destino.get('port')
             if base and host and puerto:
-                if (host == destino.get('host') and puerto == destino.get('port')
+                if (self._administra_destino() and host == destino.get('host') and puerto == destino.get('port')
                         and not getattr(self, '_exportando', False)):
                     politica['revision'] = True
                     politica['aviso_destino_revision'] = f'La revisión abrirá la base {base} en {host}:{puerto}.'
@@ -1476,6 +1521,7 @@ class MigracionApp:
         politica['reprocesar'] = bool(
             politica.get('reprocesar')
             and tiene_permiso(self.perfil_usuario, 'reprocesar_lote')
+            and (self._administra_destino() or (destino and lote.destino == destino))
         )
         politica['exportar'] = bool(
             politica['exportar']
@@ -1681,6 +1727,9 @@ class MigracionApp:
         if not self._requiere_permiso('reprocesar_lote'):
             return
         lote = self.historial_lotes.obtener(identificador, resumen=True)
+        if lote and not self._administra_destino() and lote.destino != self._destino_actual():
+            messagebox.showwarning('Destino diferente', 'Pide a Administración que configure el destino original del lote.')
+            return
         if not self._politica_lote(lote).get('reprocesar'):
             messagebox.showwarning(
                 'Reprocesamiento no disponible',
@@ -1718,9 +1767,10 @@ class MigracionApp:
             if lote.total_objetivo < lote.total_recibidos else '0'
         )
         self.var_saltar_existentes.set(True)
-        self.entry_host.set(lote.destino['host'])
-        self.entry_port.set(str(lote.destino['port']))
-        self.entry_db.set(lote.destino['database'])
+        if self._administra_destino():
+            self.entry_host.set(lote.destino['host'])
+            self.entry_port.set(str(lote.destino['port']))
+            self.entry_db.set(lote.destino['database'])
         self._validacion_access = None
         self._mysql_validado = False
         self._configuracion_confirmada = False
@@ -2135,6 +2185,7 @@ class MigracionApp:
             raise ValueError('\n'.join(errores))
         lector = AccessReader(path)
         try:
+            lector.validar_relaciones()
             total = lector.contar_fichas()
         finally:
             lector.close()
@@ -2195,6 +2246,9 @@ class MigracionApp:
                 or self.migracion_en_curso):
             return
         destino = self._destino_actual()
+        if not self._administra_destino() and not destino:
+            messagebox.showwarning('Destino pendiente', 'Pide a Administración que configure y guarde el destino de MySQL.')
+            return
         if not destino.get('host') or not destino.get('database') or not 1 <= destino['port'] <= 65535:
             self._establecer_estado_conexion(
                 self.marco_estado_mysql, self.icono_estado_mysql,
@@ -2204,12 +2258,17 @@ class MigracionApp:
             )
             messagebox.showerror('Destino no válido', 'Revisa los datos de conexión del catálogo de destino en la pestaña Conexión.')
             return
-        config = {**destino, 'user': self.entry_user.get(),
-                  'password': self.entry_pass.get(), 'charset': 'utf8mb4'}
+        config = self._conexion_mysql()
         self._mysql_validado = self._configuracion_confirmada = False
         self._iniciar_validacion_mysql(config)
 
     def _iniciar_validacion_mysql(self, config, crear=False):
+        if not self._requiere_permiso('validar_mysql'):
+            return
+        if crear and not self._requiere_permiso('administrar_destino_mysql'):
+            return
+        if config != self._conexion_mysql():
+            raise PermissionError('El destino no coincide con el autorizado.')
         self._validando_mysql = True
         self.btn_comprobar_mysql.configure(state='disabled')
         self._establecer_estado_conexion(
@@ -2229,7 +2288,11 @@ class MigracionApp:
     def _validar_mysql_en_segundo_plano(self, config, crear):
         writer = MySQLWriter(config)
         try:
+            requerir_permiso(self.perfil_usuario, 'validar_mysql')
+            if not self._administra_destino() and config != self._conexion_mysql():
+                raise PermissionError('El destino no coincide con el autorizado.')
             if crear:
+                requerir_permiso(self.perfil_usuario, 'administrar_destino_mysql')
                 writer.ensure_database()
             writer.connect()
             writer.crear_tablas()
@@ -2246,9 +2309,7 @@ class MigracionApp:
         self._validando_mysql = False
         self.btn_comprobar_mysql.configure(state='normal')
         destino = self._destino_actual()
-        if (any(config.get(campo) != destino.get(campo) for campo in ('host', 'port', 'database'))
-                or config['user'] != self.entry_user.get()
-                or config['password'] != self.entry_pass.get()):
+        if not destino or config != self._conexion_mysql():
             self._establecer_estado_conexion(
                 self.marco_estado_mysql, self.icono_estado_mysql,
                 self.lbl_conteo_mysql,
@@ -2256,20 +2317,24 @@ class MigracionApp:
                 'pendiente',
             )
             return
-        if falta_base and messagebox.askyesno(
+        if falta_base and self._administra_destino() and messagebox.askyesno(
             'No se encontró el catálogo de destino', '¿Quieres crearlo ahora?',
         ):
             self._iniciar_validacion_mysql(config, crear=True)
             return
-        if mensaje:
+        if mensaje or falta_base:
+            self._mysql_validado = False
+            aviso = ('No se pudo conectar. Revisa los datos de acceso.' if self._administra_destino()
+                     else 'No se pudo conectar. Pide a Administración que revise el destino.')
             self._establecer_estado_conexion(
                 self.marco_estado_mysql, self.icono_estado_mysql,
-                self.lbl_conteo_mysql,
-                'No se pudo conectar. Revisa los datos de acceso.',
+                self.lbl_conteo_mysql, aviso,
                 'error',
             )
-            self.log('[ERROR] No se pudo comprobar el destino: ' + mensaje)
-            if not falta_base:
+            self.log('[ERROR] No se pudo comprobar el destino: ' + (mensaje or aviso))
+            if not self._administra_destino():
+                messagebox.showerror('No se pudo conectar', aviso)
+            elif not falta_base:
                 messagebox.showerror('No se pudo conectar', mensaje_error(mensaje, 'Comprueba los datos de acceso y que el equipo de destino esté disponible.'))
         else:
             self._mysql_validado = True
@@ -2325,17 +2390,15 @@ class MigracionApp:
             return
         destino = self._destino_actual()
         if not destino.get('host') or not destino.get('database') or not 1 <= destino['port'] <= 65535:
-            messagebox.showerror('Destino no válido', 'Revisa los datos de conexión del catálogo de destino en la pestaña Conexión.')
+            messagebox.showerror('Destino no válido', 'Revisa los datos del destino en Conexión.'
+                                 if self._administra_destino() else 'Pide a Administración que revise la conexión.')
             return
         limite_str = self.var_limite.get().strip()
         if not limite_str.isdecimal():
             messagebox.showerror('Cantidad no válida', 'Escribe una cantidad sin decimales, mayor o igual a 0. Usa 0 para migrar todas las fichas.')
             return
         limite = int(limite_str)
-        config_mysql = {
-            **destino, 'user': self.entry_user.get(), 'password': self.entry_pass.get(),
-            'charset': 'utf8mb4',
-        }
+        config_mysql = self._conexion_mysql()
         saltar = self.var_saltar_existentes.get()
 
         try:
@@ -2367,8 +2430,8 @@ class MigracionApp:
         existentes = (
             'Se omitirán las fichas que ya estén guardadas.'
             if saltar else (
-                'Se actualizará el MARC de las fichas existentes y se agregarán '
-                'los ejemplares faltantes, sin borrar los que ya están guardados.'
+                'Se actualizará el MARC y se agregarán ejemplares faltantes sin eliminar los anteriores. '
+                'Las fichas con correcciones aprobadas quedarán protegidas.'
             )
         )
         if not messagebox.askyesno(
@@ -2401,14 +2464,23 @@ class MigracionApp:
     def _preparar_y_ejecutar(self, path, config, limite, saltar, sucursales, estados,
                             reproceso, usuario, destino, huella):
         try:
+            requerir_permiso(self.perfil_usuario, 'iniciar_conversion')
+            if not self._administra_destino() and (
+                    config != self._conexion_mysql() or destino != self._destino_actual()):
+                raise PermissionError('El destino no coincide con el autorizado.')
             firma, total = self._leer_origen_validado(path)
             if self._detencion_solicitada.is_set():
                 self._publicar_ui(self._fallo_preparacion, None)
                 return
             if not total:
                 raise ValueError('El respaldo no contiene fichas para migrar.')
+            huella_fuente = huella_respaldo(path)
+            if self._firma_access(path) != firma:
+                raise ValueError('El archivo cambió mientras se verificaba su contenido.')
             if reproceso:
                 origen = self._origen_reproceso(reproceso, firma, total)
+                if origen.huella_respaldo and origen.huella_respaldo != huella_fuente:
+                    raise ValueError('El contenido del respaldo cambió. Usa la copia original o crea otro lote.')
                 if origen.destino != destino:
                     raise ValueError('El destino debe coincidir con el usado en el lote original.')
                 lote = self.historial_lotes.recibir_reprocesamiento(reproceso, total, incremental=True)
@@ -2421,6 +2493,7 @@ class MigracionApp:
                 lote.id, estado='en_proceso', etapa='conexion', total_objetivo=objetivo,
                 destino=destino, usuario=usuario, iniciado_en=ahora(), omitir_existentes=saltar,
                 version_mapeo=self.marc_converter.mapping_version, huella_mapeo=huella,
+                huella_respaldo=huella_fuente,
                 evento='Archivo revisado. Conectando con el lugar de destino.',
             )
         except Exception as exc:
@@ -2522,20 +2595,34 @@ class MigracionApp:
                             cont_omitidos += 1
                         else:
                             for ejemplar in ejemplares:
-                                codigo = str(ejemplar.get('NumAdqui') or '').strip()
+                                numero = ejemplar.get('NumAdqui')
+                                codigo = str(numero).strip() if numero is not None else ''
                                 if codigo.casefold() in codigos_repetidos:
                                     raise ValueError(f'El código de barras está repetido en el archivo: {codigo}.')
 
                             with writer.transaccion_ficha():
+                                cambio_marc = False
                                 if existe and saltar:
+                                    calidad = []
+                                    if ejemplares:
+                                        origen = self.marc_converter.ficha_a_record(
+                                            ficha, ejemplares, branch_mapping=branch_mapping,
+                                            status_mapping=status_mapping)
+                                        if len(origen.get_fields('952')) != len(ejemplares):
+                                            raise ValueError('La conversión no conserva todos los ejemplares en 952.')
+                                        cambio_marc, calidad = writer.completar_campos_952(
+                                            id_ficha, origen, self.marc_converter,
+                                            getattr(self, 'framework_migracion', {}))
                                     agregados, sucursales = writer.insertar_ejemplares_faltantes(
                                         id_ficha, ejemplares, branch_mapping,
-                                        signatura=ficha.get('Clasificacion'),
+                                        signatura=ficha.get('Clasificacion'), verificar_origen=True,
                                     )
                                     avisos = [
                                         ('Biblioteca', f'No se encontró una sucursal de destino para la biblioteca {codigo!r}.', False)
                                         for codigo in sorted(set(sucursales))
                                     ]
+                                    avisos.extend((i.campo, i.texto(), i.gravedad == ERROR_MARC)
+                                                  for i in calidad)
                                 else:
                                     agregados, avisos = self._convertir_y_guardar_ficha(
                                         writer, ficha, id_ficha, ejemplares,
@@ -2550,7 +2637,7 @@ class MigracionApp:
                                 muestra.append({
                                     'referencia': referencia + ' · ' + campo, 'mensaje': mensaje,
                                 })
-                            if existe and saltar:
+                            if existe and saltar and not cambio_marc:
                                 cont_omitidos += 1
                                 estado_ficha = 'Omitida'
                                 motivos.append(f'Ficha existente. Ejemplares agregados: {agregados}.')
@@ -2565,6 +2652,10 @@ class MigracionApp:
                                         'Ficha actualizada. Ejemplares faltantes '
                                         f'agregados: {agregados}.'
                                     )
+                    except (OperationalError, InterfaceError, ProgrammingError):
+                        # Una caída de MySQL puede dejar incierto el resultado de COMMIT.
+                        # El operador debe verificar el destino antes de reintentar.
+                        raise
                     except Exception as exc:
                         cont_err += 1
                         mensaje = self._error_mysql_sin_secreto(exc, config_mysql.get('password'))
@@ -2623,7 +2714,7 @@ class MigracionApp:
             prioritarias.append({'referencia': 'Ejecución', 'mensaje': mensaje})
             try:
                 guardar_avance(estado='con_incidencias', evento='Ejecución interrumpida. Revisa las incidencias.')
-            except (OSError, ValueError) as error_historial:
+            except (OSError, ValueError, sqlite3.Error) as error_historial:
                 self.log('[ERROR] No se pudo guardar el último avance del lote: ' + str(error_historial))
             self.log(f'[ERROR FATAL] Lote {lote_id}: {mensaje}')
             self._publicar_ui(self._finalizar_migracion)
@@ -2679,7 +2770,7 @@ class MigracionApp:
         if actualizar_existente:
             agregados, sucursales = writer.insertar_ejemplares_faltantes(
                 id_ficha, ejemplares, branch_mapping,
-                signatura=ficha.get('Clasificacion'),
+                signatura=ficha.get('Clasificacion'), verificar_origen=True,
             )
             avisos.extend(
                 (
@@ -2809,11 +2900,36 @@ class MigracionApp:
             return
         self._exportando = True
         self.log(f'Validando fichas de {lote.id} para exportación…')
+
+        def reintentar():
+            # Los diálogos y el acceso a StringVar pertenecen al hilo de Tk.
+            if not self._sesion_valida() or not self._politica_lote(
+                    self.historial_lotes.obtener(lote.id, resumen=True))['exportar']:
+                self._fin_exportacion(False, 'Revisa la sesión y el destino del lote.')
+                return
+            clave = self._pedir_clave_destino(writer)
+            if clave is None:
+                self._exportando = False
+                self._actualizar_panel()
+                return
+            writer.config['password'] = clave
+            self.entry_pass.set(clave)
+            iniciar()
+
         def trabajar():
             try:
-                completo = self.historial_lotes.obtener(lote.id)
-                writer.connect()
-                total, avisos, excluidas = exportar_lote(path, completo, writer, perfil)
+                completo, resultados = self.historial_lotes.preparar_exportacion(lote.id)
+                if (completo.destino != lote.destino or completo.revision_confirmada_en != lote.revision_confirmada_en
+                        or completo.revision_confirmada_por != lote.revision_confirmada_por):
+                    raise ValueError('La revisión del lote cambió. Comprueba la ficha antes de exportar.')
+                try:
+                    writer.connect()
+                except OperationalError as exc:
+                    if exc.args[:1] != (1045,) or not self._administra_destino():
+                        raise
+                    self._publicar_ui(reintentar)
+                    return
+                total, avisos, excluidas = exportar_lote(path, completo, writer, perfil, resultados=resultados)
                 mensaje = (f'{total:,} fichas exportadas · {avisos:,} con advertencias · '
                            f'{excluidas:,} con errores excluidas · {completo.omitidos:,} ya existentes.')
                 try:
@@ -2827,10 +2943,13 @@ class MigracionApp:
                                   self._error_mysql_sin_secreto(exc, writer.config.get('password')))
             finally:
                 writer.close()
-        try:
-            threading.Thread(target=trabajar, daemon=True).start()
-        except RuntimeError as exc:
-            self._fin_exportacion(False, str(exc))
+        def iniciar():
+            try:
+                threading.Thread(target=trabajar, daemon=True).start()
+            except RuntimeError as exc:
+                self._fin_exportacion(False, str(exc))
+
+        iniciar()
 
     def _fin_exportacion(self, exito, mensaje):
         self._exportando = False
@@ -2840,24 +2959,35 @@ class MigracionApp:
         else:
             messagebox.showerror('Exportación no completada', mensaje_error(mensaje, 'No se pudo terminar la exportación. Revisa las fichas pendientes, la conexión y la carpeta de destino antes de volver a intentarlo.'))
 
+    def _pedir_clave_destino(self, writer):
+        if not self._requiere_permiso('administrar_destino_mysql'):
+            return None
+        return simpledialog.askstring(
+            'Acceso al destino',
+            f'No se pudo acceder con el usuario {writer.config["user"]}. '
+            f'Escribe la contraseña para {writer.config["database"]}.',
+            show='*', parent=self.root,
+        )
+
     def _conectar_para_revision(self, writer):
+        clave = None
         while True:
             try:
                 writer.connect()
+                if clave is not None:
+                    self.entry_pass.set(clave)
                 return True
             except OperationalError as exc:
-                if exc.args[:1] != (1045,) or not tiene_permiso(
-                        self.perfil_usuario, 'revision_muestra'):
+                if exc.args[:1] != (1045,) or not self._administra_destino():
                     raise
-                clave = simpledialog.askstring(
-                    'Acceso al destino',
-                    f'No se pudo acceder con el usuario {writer.config["user"]}. '
-                    f'Escribe la contraseña para {writer.config["database"]}.',
-                    show='*', parent=self.root,
-                )
+                clave = self._pedir_clave_destino(writer)
                 if clave is None:
                     return False
                 writer.config['password'] = clave
+
+    def _abrir_revision(self, writer):
+        if not self._conectar_para_revision(writer):
+            raise ValueError('Se canceló el acceso al destino.')
 
     def _obtener_registros_revision(self, lote_id, inicio, cantidad):
         if not self._sesion_valida():
@@ -2878,12 +3008,11 @@ class MigracionApp:
                 or inicio < 0 or cantidad < 1 or cantidad > 100):
             raise ValueError('El rango de registros solicitado no es válido.')
 
-        config = {
-            **lote.destino,
-            'user': self.entry_user.get(),
-            'password': self.entry_pass.get(),
-            'charset': 'utf8mb4',
-        }
+        config = self._conexion_mysql()
+        if self._administra_destino():
+            config.update(lote.destino)
+        elif lote.destino != self._destino_actual():
+            raise PermissionError('El lote pertenece a un destino diferente del autorizado.')
         writer = MySQLWriter(config)
         try:
             if not self._conectar_para_revision(writer):
@@ -2895,10 +3024,8 @@ class MigracionApp:
                 registro['motivos_migracion'] = motivos[registro['id_ficha_acceso']]
             if inicio == 0:
                 self.historial_lotes.actualizar(lote.id, evento='Se consultó la revisión de fichas del lote.')
-            if self._destino_actual().get('database') != lote.destino['database']:
+            if self._administra_destino() and self._destino_actual().get('database') != lote.destino['database']:
                 self.entry_db.set(lote.destino['database'])
-            if self.entry_pass.get() != config['password']:
-                self.entry_pass.set(config['password'])
             return registros
         except Exception as exc:
             raise RuntimeError(self._error_mysql_sin_secreto(exc, config['password'])) from exc
@@ -2911,13 +3038,7 @@ class MigracionApp:
         return self.auth_service.get_username(self.session_token)
 
     def _writer_revision(self):
-        writer = MySQLWriter({
-            **self._destino_actual(),
-            'user': self.entry_user.get(),
-            'password': self.entry_pass.get(),
-            'charset': 'utf8mb4',
-        })
-
+        writer = MySQLWriter(self._conexion_mysql())
         writer.framework = self._framework_actual()
         return writer
 
@@ -2928,7 +3049,7 @@ class MigracionApp:
             requerir_permiso(self.perfil_usuario, permiso)
         except AccesoDenegado as exc:
             raise PermissionError(str(exc)) from exc
-        lote = self.historial_lotes.obtener(lote_id)
+        lote = self.historial_lotes.obtener(lote_id, resumen=True)
         if lote is None:
             raise ValueError('No se encontró el lote solicitado.')
         if not lote.destino or lote.destino != self._destino_actual():
@@ -2961,11 +3082,11 @@ class MigracionApp:
                              huella_original):
         lote = self._validar_lote_revision(lote_id, 'proponer_correccion')
         # La ficha debe pertenecer al lote; su huella detecta vistas desactualizadas.
-        if type(id_ficha) is not int or id_ficha not in lote.fichas_correctas:
+        if type(id_ficha) is not int or self.historial_lotes.posicion_convertida(lote.id, id_ficha) is None:
             raise ValueError('La ficha no pertenece a los registros correctos de este lote.')
         writer = self._writer_revision()
         try:
-            writer.connect()
+            self._abrir_revision(writer)
             registro = writer.obtener_registros_revision([id_ficha])
             if not registro:
                 raise ValueError('No se encontró la ficha en el destino.')
@@ -2995,7 +3116,7 @@ class MigracionApp:
         self._validar_lote_revision(lote_id, 'aprobar_correccion')
         writer = self._writer_revision()
         try:
-            writer.connect()
+            self._abrir_revision(writer)
             propuestas = writer.listar_correcciones_pendientes(lote_id)
             usuario = self._usuario_actual()
             for propuesta in propuestas:
@@ -3029,7 +3150,7 @@ class MigracionApp:
             self._actualizar_panel()
         writer = self._writer_revision()
         try:
-            writer.connect()
+            self._abrir_revision(writer)
             usuario = self._usuario_actual()
             estado = writer.resolver_correccion(
                 propuesta_id, lote_id, usuario, aprobar,
@@ -3050,7 +3171,7 @@ class MigracionApp:
 
     def _validar_ficha_observacion(self, lote, id_ficha):
         # Vincula cada nota al conjunto de fichas correctas registrado para el lote.
-        if type(id_ficha) is not int or id_ficha not in lote.fichas_correctas:
+        if type(id_ficha) is not int or self.historial_lotes.posicion_convertida(lote.id, id_ficha) is None:
             raise ValueError('La ficha no pertenece a los registros correctos de este lote.')
 
     def _listar_observaciones_revision(self, lote_id, id_ficha):
@@ -3058,7 +3179,7 @@ class MigracionApp:
         self._validar_ficha_observacion(lote, id_ficha)
         writer = self._writer_revision()
         try:
-            writer.connect()
+            self._abrir_revision(writer)
             writer.crear_tablas()
             return writer.listar_observaciones_revision(lote_id, id_ficha)
         except Exception as exc:
@@ -3074,7 +3195,7 @@ class MigracionApp:
         self._validar_ficha_observacion(lote, id_ficha)
         writer = self._writer_revision()
         try:
-            writer.connect()
+            self._abrir_revision(writer)
             writer.crear_tablas()
             observacion_id = writer.registrar_observacion_revision(
                 lote_id, id_ficha, self._usuario_actual(), observacion,

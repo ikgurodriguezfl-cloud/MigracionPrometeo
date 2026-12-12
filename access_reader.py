@@ -3,10 +3,20 @@ Lectura de base de datos Access (.mdb) de Prometeo.
 Extrae registros de FICHAS y EJEMPLARES y los devuelve como diccionarios.
 """
 import os
+import hashlib
+from contextlib import closing
 import re
 import pyodbc
 from typing import List, Dict, Optional, Iterator
 from datetime import datetime
+
+
+def huella_respaldo(ruta):
+    digest = hashlib.sha256()
+    with open(ruta, 'rb') as respaldo:
+        for bloque in iter(lambda: respaldo.read(1024 * 1024), b''):
+            digest.update(bloque)
+    return digest.hexdigest()
 
 
 class AccessReader:
@@ -79,6 +89,19 @@ class AccessReader:
                 )
         return errores
 
+    def validar_relaciones(self):
+        """Evita omitir ejemplares sin ficha o asignarlos a fichas duplicadas."""
+        with closing(self.conn.cursor()) as cursor:
+            cursor.execute('SELECT TOP 1 Ficha_No FROM FICHAS GROUP BY Ficha_No '
+                           'HAVING Count(*) > 1 OR Ficha_No Is Null')
+            if cursor.fetchone() is not None:
+                raise ValueError('Hay fichas sin número o con número repetido en Access. Revisa Ficha_No.')
+            cursor.execute('SELECT TOP 1 e.Ficha_No FROM EJEMPLARES AS e '
+                           'LEFT JOIN FICHAS AS f ON e.Ficha_No = f.Ficha_No '
+                           'WHERE f.Ficha_No IS NULL')
+            if cursor.fetchone() is not None:
+                raise ValueError('Hay ejemplares sin ficha asociada. Revisa Ficha_No en EJEMPLARES.')
+
     def leer_fichas(self, limite: Optional[int] = None) -> List[Dict]:
         """
         Lee la tabla FICHAS. Devuelve lista de diccionarios con las columnas:
@@ -103,15 +126,18 @@ class AccessReader:
             cursor.close()
 
     def codigos_adquisicion_repetidos(self):
-        cursor = self.conn.cursor()
-        try:
-            cursor.execute(
-                'SELECT Trim(NumAdqui) FROM EJEMPLARES '
-                'WHERE NumAdqui IS NOT NULL GROUP BY Trim(NumAdqui) HAVING COUNT(*) > 1'
-            )
-            return {str(fila[0]).strip().casefold() for fila in cursor if fila[0]}
-        finally:
-            cursor.close()
+        # Access Trim no elimina todos los espacios que sí se quitan al guardar.
+        vistos, repetidos = set(), set()
+        with closing(self.conn.cursor()) as cursor:
+            cursor.execute('SELECT NumAdqui FROM EJEMPLARES WHERE NumAdqui IS NOT NULL')
+            for (valor,) in cursor:
+                codigo = str(valor).strip().casefold()
+                if not codigo:
+                    continue
+                if codigo in vistos:
+                    repetidos.add(codigo)
+                vistos.add(codigo)
+        return repetidos
 
     def leer_ejemplares_por_ficha(self, ficha_nos: List[int]) -> Dict[int, List[Dict]]:
         """
@@ -129,9 +155,12 @@ class AccessReader:
             FROM EJEMPLARES
             WHERE Ficha_No IN ({placeholders})
         """
-        cursor.execute(sql, ficha_nos)
-        columnas = [desc[0] for desc in cursor.description]
-        filas = cursor.fetchall()
+        try:
+            cursor.execute(sql, ficha_nos)
+            columnas = [desc[0] for desc in cursor.description]
+            filas = cursor.fetchall()
+        finally:
+            cursor.close()
 
         resultado: Dict[int, List[Dict]] = {}
         for fila in filas:
@@ -150,14 +179,14 @@ class AccessReader:
         return [dict(zip(columnas, fila)) for fila in cursor.fetchall()]
 
     def contar_fichas(self) -> int:
-        cursor = self.conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM FICHAS")
-        return cursor.fetchone()[0]
+        with closing(self.conn.cursor()) as cursor:
+            cursor.execute("SELECT COUNT(*) FROM FICHAS")
+            return cursor.fetchone()[0]
 
     def contar_ejemplares(self) -> int:
-        cursor = self.conn.cursor()
-        cursor.execute("SELECT COUNT(*) FROM EJEMPLARES")
-        return cursor.fetchone()[0]
+        with closing(self.conn.cursor()) as cursor:
+            cursor.execute("SELECT COUNT(*) FROM EJEMPLARES")
+            return cursor.fetchone()[0]
 
     def obtener_bibliotecas(self) -> List[Dict]:
         """
