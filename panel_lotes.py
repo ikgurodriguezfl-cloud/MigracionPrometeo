@@ -32,6 +32,7 @@ from validacion_marc import (ERROR as ERROR_MARC, estado_ficha, es_repetible, fu
                              validar_ficha)
 
 from informe_revision import generar_html, generar_pdf
+from mensajes_revision import mensaje_actual, observacion_guardada, texto_revision
 from lotes import ESTADOS, ETAPAS, lotes_de_ejemplo
 from ui_kit import (
     FONDO, SUPERFICIE, SUPERFICIE_ALT, TEXTO, TEXTO_SECUNDARIO, TEXTO_MUTADO, TEXTO_INVERSO,
@@ -69,17 +70,26 @@ def texto_incidencias_lote(lote, anteriores=None, mostrar_advertencias=False):
         lineas.extend(['', *ejemplos])
     grupos = defaultdict(list)
     ocultas = 0
+    total = 0
     for item in lote.incidencias:
         ficha, _, campo = item['referencia'].partition(' · ')
         mensaje = item['mensaje']
+        original = f'{campo}: {mensaje}'
+        explicacion = observacion_guardada(original)
+        if explicacion is None:
+            continue
+        total += 1
         if campo and not mensaje.startswith(('Error · ', 'Error de estructura.')) and not mostrar_advertencias:
             ocultas += 1
         else:
-            grupos[campo, mensaje].append(ficha)
+            if campo and explicacion != original:
+                grupos['', explicacion].append(ficha)
+            else:
+                grupos[campo, mensaje].append(ficha)
     if ocultas:
         lineas.append(f'Activa «Mostrar advertencias» para ver {ocultas} avisos de la muestra agrupados por motivo.')
     if grupos:
-        lineas.extend(['', f'Incidencias visibles en la muestra: {len(lote.incidencias) - ocultas} de {len(lote.incidencias)}.'])
+        lineas.extend(['', f'Incidencias visibles en la muestra: {total - ocultas} de {total}.'])
     for (campo, motivo), referencias in grupos.items():
         ejemplos_fichas = ', '.join(dict.fromkeys(referencias[:3]))
         if len(referencias) > 3:
@@ -2886,12 +2896,10 @@ class PanelLotes(ttk.Frame):
             issues = registro['incidencias_actuales']
             texto_issues.configure(state='normal')
             texto_issues.delete('1.0', 'end')
-            texto_issues.insert('1.0', '\n\n'.join(i.texto() for i in issues) or 'Ficha válida para exportación.')
-            originales = registro.get('motivos_migracion', [])
-            if originales:
-                texto_issues.insert('end', '\n\nObservaciones guardadas al migrar\n' + '\n'.join(originales))
+            detalle_avisos, cantidad = texto_revision(issues, registro.get('motivos_migracion', []))
+            texto_issues.insert('1.0', detalle_avisos)
             texto_issues.configure(state='disabled')
-            vistas_detalle.tab(tab_issues, text=f'Incidencias ({len(issues)})')
+            vistas_detalle.tab(tab_issues, text=f'Incidencias ({cantidad})')
             lbl_registro.config(
                 text=f'Ficha {registro["id_ficha_acceso"]} · '
                      f'Código de registro: {registro.get("id_control") or "Sin valor"} · '
@@ -3257,7 +3265,7 @@ class PanelLotes(ttk.Frame):
                 num = sum(f.tag == campo.tag for f in campos_editables[:int(seleccion[0])+1])
                 actuales = [i for i in validar_ficha(registro_editado(), perfil)
                             if i.campo == campo.tag and i.ocurrencia in (0, num)]
-                formulario_estado.configure(text=actuales[0].texto() if actuales else '')
+                formulario_estado.configure(text=mensaje_actual(actuales[0]) if actuales else '')
                 actualizar_modo_editor(True)
 
             def campo_validado(indice=None):

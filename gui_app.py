@@ -52,6 +52,12 @@ from ui_kit import (
 )
 
 
+AVISO_DESTINO_PENDIENTE = (
+    'Pide al administrador que configure dónde se guardarán los registros. '
+    'Cuando termine, vuelve a iniciar sesión.'
+)
+
+
 class _DetencionSolicitada(Exception):
     """Señal interna para terminar entre operaciones, sin cortar una ficha."""
 
@@ -769,7 +775,7 @@ class MigracionApp:
             destino = self._destino_actual()
             texto = (f"Base de datos: {destino['database']}\n"
                      'Puedes comprobar la conexión. Solo Administración puede cambiar el destino.'
-                     if destino else 'Pide a Administración que configure y guarde el destino de MySQL.')
+                     if destino else AVISO_DESTINO_PENDIENTE)
             ttk.Label(
                 lbl_mysql, text=texto, style='CardHint.TLabel', wraplength=390, justify='left',
             ).grid(row=1, column=0, columnspan=4, sticky='w', padx=4, pady=7)
@@ -1427,10 +1433,11 @@ class MigracionApp:
             messagebox.showerror('Revisa la configuración', mensaje_error(exc, 'Revisa el puerto y las equivalencias de bibliotecas y estados.'))
             return
         if self._administra_destino() and not self._mysql_validado:
-            messagebox.showwarning('Destino pendiente', 'Comprueba la conexión de MySQL antes de guardarla.')
+            messagebox.showwarning('Falta comprobar la conexión',
+                                   'Ve a «Conexión» y pulsa «Comprobar conexión». Después vuelve aquí para guardar.')
             return
         if not self._destino_actual():
-            messagebox.showwarning('Destino pendiente', 'Pide a Administración que guarde la conexión de MySQL.')
+            messagebox.showwarning('Falta completar la configuración', AVISO_DESTINO_PENDIENTE)
             return
         config = {
             'access': {
@@ -1461,8 +1468,8 @@ class MigracionApp:
             self.config = config
             self._configuracion_confirmada = True
             messagebox.showinfo('Configuración guardada',
-                'Se guardó el destino para los usuarios de este perfil de Windows.'
-                if self._administra_destino() else 'Se guardó la preparación sin cambiar el destino de MySQL.')
+                'Se guardó la configuración. Ahora el ejecutor puede iniciar sesión y comprobar la conexión.'
+                if self._administra_destino() else 'Se guardó la preparación. Los registros se guardarán en el mismo lugar.')
             self.log('Configuracion guardada.')
             self._actualizar_panel()
         except Exception as e:
@@ -1540,7 +1547,7 @@ class MigracionApp:
     def _conexion_mysql(self, coleccion_id=None):
         destino = self._destino_actual()
         if not destino:
-            raise ValueError('Pide a Administración que configure el destino de MySQL.')
+            raise ValueError(AVISO_DESTINO_PENDIENTE)
         if self._administra_destino():
             usuario, clave = self.entry_user.get().strip(), self.entry_pass.get()
         else:
@@ -2425,7 +2432,7 @@ class MigracionApp:
             return
         destino = self._destino_actual()
         if not self._administra_destino() and not destino:
-            messagebox.showwarning('Destino pendiente', 'Pide a Administración que configure y guarde el destino de MySQL.')
+            messagebox.showwarning('Falta completar la configuración', AVISO_DESTINO_PENDIENTE)
             return
         if not destino.get('host') or not destino.get('database') or not 1 <= destino['port'] <= 65535:
             self._establecer_estado_conexion(

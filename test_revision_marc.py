@@ -17,9 +17,10 @@ from exportacion_marc import exportar_lote
 from gui_app import MigracionApp
 from lotes import HistorialLotes, Lote
 from marc_converter import MarcConverter
+from mensajes_revision import texto_revision
 from mysql_writer import MySQLWriter
 from panel_lotes import parsear_subcampos, record_para_edicion, serializar_registro, texto_incidencias_lote, texto_subcampos
-from validacion_marc import ERROR, cargar_framework, es_repetible, estado_ficha, inspeccionar_copias, validar_ficha
+from validacion_marc import AVISO, ERROR, cargar_framework, es_repetible, estado_ficha, inspeccionar_copias, validar_ficha
 
 
 def ficha(numero=1):
@@ -36,6 +37,57 @@ def copias(record, numero):
 
 
 class RevisionMarcTests(unittest.TestCase):
+    def test_fichas_validas_ocultan_las_observaciones_historicas(self):
+        rec = ficha()
+        historial = ['020: Advertencia · 020 · Sin ISBN registrado. Confirma si el recurso dispone de uno. [Calidad]',
+                     '008: Ambiguo: Posiciones incompatibles con libros: 22, 29.',
+                     "952$a: No contemplado: Biblioteca='165' no tiene correspondencia; se omitió el subcampo.",
+                     'Una observación anterior sin formato reconocido.']
+        for observaciones in (historial, [], historial[1:]):
+            with self.subTest(observaciones=observaciones):
+                self.assertEqual(texto_revision(validar_ficha(rec), observaciones),
+                                 ('Ficha válida para exportación.', 0))
+        rec.remove_fields('020')
+        texto, cantidad = texto_revision(validar_ficha(rec), historial)
+        self.assertEqual(cantidad, 1)
+        self.assertIn('Si aparece en el libro, agrégalo.', texto)
+        self.assertNotIn('todavía no tenía ISBN', texto)
+
+    def test_libro_con_publico_sin_codificar_se_puede_exportar(self):
+        rec = ficha()
+        dato = rec['008'].data
+        historial = ['008: Ambiguo: Posiciones incompatibles con libros: 22.']
+        rec['008'].data = dato[:22] + '|' + dato[23:]
+        self.assertEqual(estado_ficha(validar_ficha(rec)), 'Válida')
+        serializar_registro(rec)
+        rec.remove_fields('020')
+        texto, cantidad = texto_revision(validar_ficha(rec), historial)
+        self.assertEqual(cantidad, 1)
+        self.assertNotIn('Al migrar esta ficha', texto)
+        rec['008'].data = dato[:22] + '9' + dato[23:]
+        self.assertTrue(any(i.campo == '008' and i.gravedad == ERROR for i in validar_ficha(rec)))
+
+    def test_avisos_agrupados_y_observaciones_anteriores(self):
+        rec = ficha()
+        rec.add_field(Field(tag='082', indicators=[' ', ' '], subfields=[Subfield('a', '860')]))
+        for numero in range(3):
+            rec.add_field(Field(tag='952', indicators=[' ', ' '],
+                                subfields=[Subfield('p', str(numero)), Subfield('y', 'LIB')]))
+        historial = ["952$a: No contemplado: Biblioteca='165' no tiene correspondencia; se omitió el subcampo.",
+                     '082: Error · 082 (1) · Indicador 1 de Dewey. Confirma la edición. [MARC21]',
+                     '008: Ambiguo: Posiciones incompatibles con libros: 22, 29.']
+        texto, cantidad = texto_revision(validar_ficha(rec), historial * 3)
+        self.assertIn('Ejemplares 1 a 3', texto)
+        self.assertEqual(cantidad, 2)
+        self.assertEqual(texto.count('165'), 1)
+        self.assertEqual(texto.count('Dewey'), 1)
+        self.assertNotIn('MARC21', texto)
+        self.assertNotIn('008', texto)
+        rec.remove_fields('245')
+        texto, _ = texto_revision(validar_ficha(rec), historial)
+        self.assertIn('Error', texto)
+        self.assertNotIn('Puedes continuar', texto)
+
     def test_fuente_008_solo_cambia_la_ultima_posicion_y_conserva_original(self):
         conversor = MarcConverter()
         prefijo = ficha()['008'].data[:39]
@@ -338,11 +390,32 @@ class RevisionMarcTests(unittest.TestCase):
                 self.assertEqual(recs[1]['245']['a'], 'Título cotejado')
             self.assertEqual(len(list(Path(td).iterdir())), 3)
 
-    def test_mapeo_conserva_origen_y_requiere_confirmar_dewey(self):
+    def test_dewey_sin_confirmar_permite_exportar_pero_un_indicador_invalido_no(self):
+        rec = ficha()
+        rec.add_field(Field(tag='082', indicators=[' ', ' '], subfields=[Subfield('a', '860')]))
+        lote = Lote('LOTE-QA', 'qa.mdb', 1, 1, estado='con_incidencias', correctos=1, fichas_correctas=[1])
+        writer = Mock()
+        with TemporaryDirectory() as td:
+            writer.obtener_copias.return_value = [copias(rec, 1)]
+            for extension in ('xml', 'mrc'):
+                ruta = Path(td) / ('entrega.' + extension)
+                exportar_lote(ruta, lote, writer)
+                with ruta.open('rb') as entrada:
+                    ficha_salida, = parse_xml_to_array(entrada) if extension == 'xml' else MARCReader(entrada)
+                self.assertEqual(ficha_salida['082'].indicator1, ' ')
+                self.assertEqual(ficha_salida['082']['a'], '860')
+            rec['082'].indicator1 = '9'
+            writer.obtener_copias.return_value = [copias(rec, 1)]
+            with self.assertRaisesRegex(ValueError, '082'):
+                exportar_lote(ruta, lote, writer)
+
+    def test_mapeo_conserva_origen_y_avisa_si_falta_edicion_dewey(self):
         datos = dict(Ficha_No=4, Titulo='Obra', Clasificacion='860',
                      DatosFijos='051028s1971^^^^mx^^^^^gr^^^^^000^f^spa^d', EtiquetasMARC='¦440Serie de prueba')
         base = MarcConverter().ficha_a_record(datos, [])
-        self.assertTrue(any(i.campo == '082' and i.gravedad == ERROR for i in validar_ficha(base)))
+        problemas = validar_ficha(base)
+        self.assertTrue(any(i.campo == '082' and i.gravedad == AVISO for i in problemas))
+        self.assertEqual(estado_ficha(problemas), 'Con advertencias')
         rec = MarcConverter(edicion_dewey='1').ficha_a_record(datos, [])
         self.assertEqual(rec['082'].indicator1, '1')
         self.assertEqual(rec['490']['a'], rec['830']['a'])

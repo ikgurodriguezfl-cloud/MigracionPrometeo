@@ -257,7 +257,10 @@ def validar_ficha(record, perfil=None):
         for i, indicador in enumerate(field.indicators[:2]):
             permitidos = norma['indicadores'][i] if norma else ''
             if not re.fullmatch('[0-9a-z ]', indicador or '') or (permitidos and indicador not in permitidos):
-                if tag == '082' and i == 0:
+                if tag == '082' and i == 0 and indicador == ' ':
+                    add('La edición de Dewey no está indicada. Puedes continuar sin confirmarla.',
+                        gravedad=AVISO, regla='Calidad')
+                elif tag == '082' and i == 0:
                     add('Indicador 1 de Dewey. Confirma la edición: 0 completa, 1 abreviada o 7 otra edición con $2.')
                 else:
                     add(f'Indicador {i + 1} inválido: {indicador!r}.')
@@ -323,7 +326,7 @@ def validar_ficha(record, perfil=None):
     fijo = record.get('008')
     if fijo and len(fijo.data or '') == 40:
         valor = fijo.data
-        if '|' in valor[18:35]:
+        if '|' in valor[18:35] and len(leader) == 24 and _material(leader) != 'BOOKS':
             aviso('008', 'Hay posiciones de material sin codificar (|). Consulta el origen conservado cuando esté disponible.', codigo='008-material')
         idiomas = [v for f in record.get_fields('041') for v in f.get_subfields('a')]
         if idiomas and valor[35:38] not in ('und', 'mul', '|||', '   ') and valor[35:38] != idiomas[0][:3]:
