@@ -4,6 +4,8 @@ import logging
 logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(message)s')
 
 class AccesoDenegado(Exception):
+    """Indica que el perfil no puede realizar la operación solicitada."""
+
     pass
 
 MATRIZ_PERMISOS = {
@@ -31,6 +33,7 @@ MATRIZ_PERMISOS = {
 
 
 def requerir_permiso(perfil_actual: str, operacion: str):
+    """Bloquea la operación cuando el perfil queda fuera de la matriz."""
     permitidos = MATRIZ_PERMISOS.get(operacion, [])
     
     if perfil_actual not in permitidos:
@@ -42,6 +45,7 @@ def requerir_permiso(perfil_actual: str, operacion: str):
 
 
 def tiene_permiso(perfil_actual: str, operacion: str) -> bool:
+    """Consulta la autorización de una operación sin lanzar excepciones."""
     return perfil_actual in MATRIZ_PERMISOS.get(operacion, [])
 
 

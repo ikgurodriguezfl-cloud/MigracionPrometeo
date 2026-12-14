@@ -32,10 +32,12 @@ def _proteger_windows(datos, contexto, *, descifrar=False):
 
 
 def _contexto(mysql):
+    """Vincula la credencial protegida con los datos de su destino."""
     return json.dumps([mysql.get(k) for k in ('host', 'port', 'user', 'database')]).encode()
 
 
 def validar_puerto(valor):
+    """Normaliza el puerto y rechaza números fuera del intervalo válido."""
     try:
         puerto = int(str(valor).strip())
         if 1 <= puerto <= 65535:
@@ -46,6 +48,7 @@ def validar_puerto(valor):
 
 
 def _leer_archivo(ruta):
+    """Lee la estructura JSON y descarta contraseñas guardadas en texto plano."""
     try:
         datos = json.loads(Path(ruta).read_text(encoding='utf-8-sig'))
     except FileNotFoundError:
@@ -62,6 +65,7 @@ def _leer_archivo(ruta):
 
 
 def leer_configuracion(ruta):
+    """Abre la configuración y recupera la credencial de Windows o del entorno."""
     datos = _leer_archivo(ruta)
     mysql = datos['mysql']
     if 'credencial_windows' in mysql:
@@ -79,6 +83,7 @@ def leer_configuracion(ruta):
 
 
 def guardar_ajustes(ruta, datos, perfil):
+    """Aplica los permisos del perfil antes de persistir el destino y la preparación."""
     requerir_permiso(perfil, 'editar_configuracion')
     if tiene_permiso(perfil, 'administrar_destino_mysql'):
         mysql = dict(datos['mysql'])
@@ -99,6 +104,7 @@ def guardar_ajustes(ruta, datos, perfil):
 
 
 def guardar_configuracion(ruta, datos):
+    """Reemplaza el JSON de forma atómica y excluye la contraseña en texto plano."""
     ruta = Path(ruta)
     copia = dict(datos, mysql=dict(datos['mysql']))
     copia['mysql'].pop('password', None)

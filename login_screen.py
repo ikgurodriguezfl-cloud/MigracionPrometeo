@@ -20,7 +20,10 @@ LOGIN_OSCURO = NOCHE
 
 
 class LoginScreen:
+    """Presenta el formulario de acceso y entrega el token de una sesión válida."""
+
     def __init__(self, root: tk.Tk, auth_service: AuthenticationService, on_login_success):
+        """Prepara la ventana y conecta el formulario con el servicio de autenticación."""
         self.root = root
         self.auth_service = auth_service
         self.on_login_success = on_login_success
@@ -38,6 +41,7 @@ class LoginScreen:
         self._crear_interfaz()
 
     def _estilos_login(self):
+        """Configura los estilos específicos del formulario de acceso."""
         estilo = ttk.Style(self.root)
         estilo.configure('LoginSurface.TFrame', background=LOGIN_FONDO)
         estilo.configure('LoginCard.TFrame', background=LOGIN_TARJETA)
@@ -76,6 +80,7 @@ class LoginScreen:
         )
 
     def _crear_interfaz(self):
+        """Construye y organiza los controles de inicio de sesión."""
         contenedor = tk.Frame(self.root, bg=LOGIN_FONDO)
         contenedor.pack(fill='both', expand=True)
         contenedor.grid_columnconfigure(0, weight=1, minsize=320)
@@ -209,6 +214,7 @@ class LoginScreen:
         self.root.bind('<Return>', lambda _evento: self._iniciar_sesion())
 
     def _crear_campo(self, texto, show=None):
+        """Crea un campo rotulado y permite ocultar la contraseña."""
         frame = ttk.Frame(self.form_frame, style='LoginCard.TFrame')
         frame.pack(fill='x', pady=ESPACIO_S)
         frame.columnconfigure(0, weight=1)
@@ -228,10 +234,12 @@ class LoginScreen:
         return entry
 
     def _limpiar_formulario(self):
+        """Retira los controles del formulario actual."""
         for widget in self.form_frame.winfo_children():
             widget.destroy()
 
     def _crear_boton_principal(self, texto, comando, estilo='Primary.TButton'):
+        """Agrega una acción al formulario de acceso."""
         boton = ttk.Button(
             self.form_frame, text=texto, command=comando, style=estilo,
         )
@@ -239,6 +247,7 @@ class LoginScreen:
         return boton
 
     def _mostrar_login(self):
+        """Presenta los campos de usuario y contraseña para autenticar."""
         self.entry_usuario = self._crear_campo('Usuario:')
         self.entry_contrasena = self._crear_campo('Contraseña:', show='*')
         mostrar = ttk.Frame(self.form_frame, style='LoginCard.TFrame')
@@ -260,11 +269,13 @@ class LoginScreen:
         self.entry_usuario.focus_set()
 
     def _alternar_contrasena(self):
+        """Muestra u oculta los caracteres de la contraseña."""
         self.entry_contrasena.configure(
             show='' if self.mostrar_contrasena.get() else '*',
         )
 
     def _iniciar_sesion(self):
+        """Valida los datos de acceso y abre la sesión si las credenciales coinciden."""
         usuario = self.entry_usuario.get().strip()
         contrasena = self.entry_contrasena.get()
 

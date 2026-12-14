@@ -29,6 +29,7 @@ ESTADOS_FICHA = ('Convertida', 'Omitida', 'Rechazada')
 
 
 def _validar_resultado(fila):
+    """Comprueba la estructura de un resultado por ficha."""
     if (not isinstance(fila, dict) or fila.get('estado') not in ESTADOS_FICHA
             or not isinstance(fila.get('referencia'), str)
             or not isinstance(fila.get('titulo'), str)
@@ -38,15 +39,18 @@ def _validar_resultado(fila):
 
 
 def ahora():
+    """Devuelve la fecha local para los eventos del historial."""
     return datetime.now().astimezone().isoformat(timespec='seconds')
 
 
 def ruta_historial():
+    """Resuelve la ruta del historial para el perfil de Windows."""
     base = Path(os.environ.get('LOCALAPPDATA') or Path.home())
     return base / 'PrometeoMigrator' / 'lotes.json'
 
 
 def _nuevo_id_lote(lotes, coleccion_id=None):
+    """Genera un identificador que no se repita en el historial."""
     if coleccion_id:
         # El destino puede recibir lotes desde instalaciones con historiales locales distintos.
         return f'LOTE-{datetime.now():%Y%m%d}-{uuid4().hex[:16].upper()}'
@@ -61,6 +65,8 @@ def _nuevo_id_lote(lotes, coleccion_id=None):
 
 @dataclass
 class Lote:
+    """Representa una ejecución de migración, su progreso y su evidencia."""
+
     id: str
     fuente: str
     total_recibidos: int
@@ -94,17 +100,21 @@ class Lote:
 
     @property
     def procesados(self):
+        """Suma las fichas guardadas, omitidas y rechazadas."""
         return self.correctos + self.omitidos + self.errores
 
     @property
     def pendientes(self):
+        """Calcula cuántas fichas faltan para completar el lote."""
         return self.total_objetivo - self.procesados
 
     @property
     def progreso(self):
+        """Expresa el avance del lote como porcentaje."""
         return round(self.procesados * 100 / self.total_objetivo, 1) if self.total_objetivo else 0
 
     def validar(self, *, detalle=True):
+        """Comprueba la consistencia entre el estado, los conteos y el detalle disponible."""
         if self.huella_respaldo is not None and (
                 not isinstance(self.huella_respaldo, str) or len(self.huella_respaldo) != 64
                 or any(c not in '0123456789abcdef' for c in self.huella_respaldo)):
@@ -191,11 +201,13 @@ class Lote:
                 raise ValueError(f'{campo}: formato no válido.')
 
     def evento(self, mensaje):
+        """Añade un mensaje fechado a la bitácora del lote."""
         self.actualizado_en = ahora()
         self.actividad.append({'fecha': self.actualizado_en, 'mensaje': mensaje})
         self.actividad = self.actividad[-100:]
 
     def datos_historial(self):
+        """Prepara los datos del lote para su versión del historial."""
         # Las versiones anteriores construyen Lote(**resumen) y rechazan claves nuevas.
         datos = asdict(self)
         del datos['bloqueos_marc']
@@ -236,7 +248,10 @@ def acciones_lote(lote, ocupado=False, fuente_validada=False, destino_coincide=F
 
 
 class HistorialLotes:
+    """Administra lotes, resultados y evidencias en el historial local."""
+
     def __init__(self, ruta=None):
+        """Prepara las rutas del historial y carga los lotes registrados."""
         self.ruta = Path(ruta) if ruta is not None else ruta_historial()
         self.ruta_detalle = self.ruta.with_suffix('.sqlite3')
         self._lock = RLock()
@@ -249,6 +264,7 @@ class HistorialLotes:
             self._cargar_incrementales()
 
     def _conexion_detalle(self):
+        """Abre o inicializa SQLite para los resultados y la evidencia de revisión."""
         self.ruta.parent.mkdir(parents=True, exist_ok=True)
         conexion = sqlite3.connect(self.ruta_detalle)
         try:
@@ -282,6 +298,7 @@ class HistorialLotes:
             raise
 
     def _cargar_incrementales(self):
+        """Recupera los resúmenes SQLite y sus referencias auxiliares."""
         try:
             with closing(self._conexion_detalle()) as conexion:
                 lotes = [Lote(**json.loads(resumen), bloqueos_marc=bloqueos, coleccion_id=clave, numero_coleccion=numero,
@@ -308,6 +325,7 @@ class HistorialLotes:
             self.solo_lectura = True
 
     def _guardar_incremental(self, lote, filas=(), informe=None):
+        """Guarda avance, resultados y referencias con una transacción SQLite."""
         if self.solo_lectura:
             raise OSError('El historial está en modo de consulta.')
         lote.validar(detalle=False)
@@ -343,6 +361,7 @@ class HistorialLotes:
             raise OSError(f'No se pudo guardar el avance del lote: {exc}') from exc
 
     def _detalle(self, lote):
+        """Recupera las filas que complementan el resumen de un lote."""
         if lote.id in self._incrementales:
             with closing(self._conexion_detalle()) as conexion:
                 filas = [json.loads(fila[0]) for fila in conexion.execute(
@@ -355,6 +374,7 @@ class HistorialLotes:
         return lote
 
     def _cargar(self):
+        """Carga el historial y detecta problemas que impiden escribirlo con seguridad."""
         if not self.ruta.exists():
             return
         try:
@@ -386,6 +406,7 @@ class HistorialLotes:
             self.solo_lectura = True
 
     def _guardar(self, lotes):
+        """Publica el historial JSON mediante un archivo temporal."""
         if self.solo_lectura:
             raise OSError('El historial está en modo de consulta para conservar el archivo anterior.')
         lotes = [lote for lote in lotes if lote.id not in self._incrementales]
@@ -411,6 +432,7 @@ class HistorialLotes:
                 os.unlink(temporal)
 
     def listar(self, *, resumen=False):
+        """Devuelve los lotes completos o solo sus resúmenes."""
         with self._lock:
             lotes = list(reversed(self._lotes))
         if resumen:
@@ -419,9 +441,11 @@ class HistorialLotes:
 
     @staticmethod
     def _resumen(lote):
+        """Copia el lote sin incluir las listas de resultados por ficha."""
         return copy.deepcopy(replace(lote, fichas_correctas=[], resultados=None))
 
     def obtener(self, identificador, *, resumen=False):
+        """Busca un lote por su identificador y carga el detalle cuando se solicita."""
         with self._lock:
             lote = next((lote for lote in self._lotes if lote.id == identificador), None)
         if lote is not None:
@@ -451,6 +475,7 @@ class HistorialLotes:
             return lote, revision
 
     def invalidar_constancia(self, identificador):
+        """Retira la vigencia de la constancia sin borrar las versiones emitidas."""
         # Conserva todas las versiones emitidas, incluso si otro proceso abrió este lote.
         with self._lock:
             with closing(self._conexion_detalle()) as db, db:
@@ -459,6 +484,7 @@ class HistorialLotes:
                             evento='La revisión deberá confirmarse nuevamente por un cambio en las propuestas.')
 
     def constancia_disponible(self, lote):
+        """Comprueba que exista el PDF de la confirmación actual."""
         if not lote or not lote.revision_confirmada_en or not self.ruta_detalle.exists():
             return False
         with closing(self._conexion_detalle()) as db:
@@ -466,6 +492,7 @@ class HistorialLotes:
                                    (lote.id, lote.revision_confirmada_en)).fetchone())
 
     def archivar_constancia(self, lote, pdf):
+        """Archiva el PDF y deja vigente la versión de la revisión actual."""
         with self._lock, closing(self._conexion_detalle()) as db, db:
             db.execute('UPDATE constancias_revision SET vigente=0 WHERE lote=? AND fecha<>? AND vigente=1',
                        (lote.id, lote.revision_confirmada_en))
@@ -473,6 +500,7 @@ class HistorialLotes:
                        'ON CONFLICT(lote,fecha) DO NOTHING', (lote.id, lote.revision_confirmada_en, pdf))
 
     def leer_constancia(self, lote):
+        """Devuelve los bytes de la constancia vigente."""
         if lote and lote.revision_confirmada_en and self.ruta_detalle.exists():
             with closing(self._conexion_detalle()) as db:
                 fila = db.execute('SELECT pdf FROM constancias_revision WHERE lote=? AND fecha=? AND vigente=1',
@@ -482,6 +510,7 @@ class HistorialLotes:
         raise AvisoUsuario('La constancia de este lote aún no está disponible. Confirma la revisión para generarla.')
 
     def obtener_informe(self, identificador):
+        """Recupera la evidencia guardada al confirmar la revisión."""
         lote = self.obtener(identificador)
         if lote.revision_confirmada_en and self.ruta_detalle.exists():
             with closing(self._conexion_detalle()) as db:
@@ -501,6 +530,7 @@ class HistorialLotes:
         return lote, self._filas_exportacion(lote)
 
     def _filas_exportacion(self, lote):
+        """Lee los resultados en orden y comprueba la continuidad del historial."""
         conteos = dict.fromkeys(ESTADOS_FICHA, 0)
         ultima = 0
         with closing(self._conexion_detalle()) as conexion:
@@ -591,6 +621,7 @@ class HistorialLotes:
             return contar(json.loads(dato) for dato, in filas)
 
     def _persistir(self, lote, *, incremental=False, filas=(), informe=None):
+        """Dirige el guardado al almacenamiento correspondiente a la versión del lote."""
         lotes = self._lotes.copy()
         indice = next((i for i, anterior in enumerate(lotes) if anterior.id == lote.id), len(lotes))
         lotes[indice:indice + 1] = [lote]
@@ -602,6 +633,7 @@ class HistorialLotes:
         self._lotes = lotes
 
     def recibir(self, fuente, total, *, incremental=False, coleccion=None):
+        """Crea un lote nuevo con su fuente, colección y objetivo de migración."""
         with self._lock:
             fuente = os.path.abspath(fuente)
             clave = coleccion['id'] if coleccion else None
@@ -619,6 +651,7 @@ class HistorialLotes:
             return copy.deepcopy(lote)
 
     def recibir_reprocesamiento(self, identificador, total, *, incremental=False, coleccion=None):
+        """Crea un lote vinculado a la ejecución que se reprocesa."""
         if type(total) is not int or total < 0:
             raise ValueError('El conteo del respaldo debe ser un entero no negativo.')
         with self._lock:
@@ -653,6 +686,7 @@ class HistorialLotes:
             return copy.deepcopy(nuevo)
 
     def actualizar(self, identificador, *, filas=None, **cambios):
+        """Aplica cambios al lote y persiste los resultados nuevos."""
         permitidos = {'estado', 'etapa', 'total_objetivo', 'destino', 'version_mapeo', 'huella_respaldo',
                       'huella_mapeo', 'correctos', 'omitidos', 'errores', 'ejemplares',
                       'fichas_correctas', 'incidencias', 'resultados', 'usuario',

@@ -17,6 +17,7 @@ LOGOS = (
 
 
 def _imagen_incrustada(nombre):
+    """Prepara un recurso visual para usarlo dentro del informe HTML."""
     ruta = Path(__file__).parent / 'assets' / nombre
     with ruta.open('rb') as archivo:
         contenido = base64.b64encode(archivo.read()).decode('ascii')
@@ -24,6 +25,7 @@ def _imagen_incrustada(nombre):
 
 
 def datos_informe(lote, filas, traza_completa):
+    """Resume los resultados del lote para los informes de revisión."""
     limite_aplicado = (
         'Todas las fichas disponibles'
         if lote.total_objetivo >= lote.total_recibidos
@@ -82,6 +84,7 @@ def datos_informe(lote, filas, traza_completa):
 
 
 def secciones(lote, filas, traza, revision):
+    """Organiza la información del lote y la evidencia aprobada para el informe."""
     identificacion, metricas = datos_informe(lote, filas, traza)
     yield '1. Identificación del proceso', ('Dato', 'Valor'), identificacion
     yield '2. Resumen de resultados', ('Indicador', 'Cantidad'), metricas
@@ -99,6 +102,7 @@ def secciones(lote, filas, traza, revision):
 
 
 def detalle_ficha(fila, revision):
+    """Añade a una fila los datos de revisión de su ficha."""
     actual = revision['fichas'].get(str(fila['id'])) if revision is not None else None
     cabecera = f"{fila['referencia']} · {fila['estado']}"
     if actual:
@@ -111,18 +115,22 @@ def detalle_ficha(fila, revision):
 
 
 def _texto(valor):
+    """Convierte un dato del informe a su representación textual."""
     return str(valor if valor not in (None, '') else '—')
 
 
 def _esc(valor):
+    """Escapa el contenido que se insertará en el HTML."""
     return html.escape(_texto(valor)).replace('\n', '<br/>')
 
 
 def titulo_informe(lote):
+    """Define el título del informe de acuerdo con el lote."""
     return 'Informe de revisión bibliográfica' if lote.revision_confirmada_en else 'Informe de migración bibliográfica'
 
 
 def secciones_para_imprimir(lote, filas, traza, revision):
+    """Agrupa la validación, las correcciones y las observaciones confirmadas."""
     yield 'Datos del lote', (), [
         ('Archivo de origen', os.path.basename(lote.fuente)),
         ('Estado', ESTADOS[lote.estado]),
@@ -165,6 +173,7 @@ def secciones_para_imprimir(lote, filas, traza, revision):
 
 
 def _tabla_html(titulo, columnas, datos):
+    """Renderiza una sección del informe como tabla HTML."""
     if not datos:
         return f'<h2>{titulo}</h2><p>Sin registros.</p>'
     cabecera = ('<thead><tr>' + ''.join(f'<th>{c}</th>' for c in columnas) + '</tr></thead>') if columnas else ''
@@ -174,6 +183,7 @@ def _tabla_html(titulo, columnas, datos):
 
 
 def generar_html(lote, demostracion, filas, traza, revision, *, generado_en=None):
+    """Construye el informe de revisión en HTML para su consulta o impresión."""
     logos = ''.join(f'<img src="{_imagen_incrustada(n)}" alt="{_esc(t)}">' for n, t in LOGOS)
     titulo = titulo_informe(lote)
     partes = [f'''<!doctype html><html lang="es"><head><meta charset="utf-8">
@@ -212,6 +222,7 @@ Generado el {_esc(generado_en or datetime.now().astimezone().isoformat(timespec=
 
 
 def carpeta_descargas():
+    """Localiza la carpeta que recibirá la constancia descargada."""
     if os.name == 'nt':
         import winreg
         try:
@@ -225,6 +236,7 @@ def carpeta_descargas():
 
 
 def descargar_pdf(lote, pdf):
+    """Escribe la constancia en un archivo disponible para el usuario."""
     carpeta = carpeta_descargas()
     carpeta.mkdir(parents=True, exist_ok=True)
     nombre = f'Constancia_Migracion_Coleccion_{lote.numero_coleccion or "Sin_registrar"}_{lote.id}'
@@ -245,6 +257,7 @@ def descargar_pdf(lote, pdf):
 
 
 def fecha_institucional(valor):
+    """Presenta la fecha en el formato de la constancia."""
     if not valor:
         return 'Sin registrar'
     fecha = datetime.fromisoformat(valor)
@@ -346,6 +359,7 @@ def generar_pdf(destino, lote, revision):
     historia.append(KeepTogether([Paragraph('V. Firmas', seccion), Spacer(1, 14*mm), firmas]))
 
     def pie(canvas, documento):
+        """Dibuja la numeración de las páginas de la constancia."""
         canvas.saveState()
         canvas.setStrokeColor(borde)
         canvas.line(doc.leftMargin, 15*mm, letter[0]-doc.rightMargin, 15*mm)

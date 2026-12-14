@@ -11,6 +11,7 @@ from gui_app import MigracionApp
 
 
 def main():
+    """Prepara la autenticación e inicia el ciclo de eventos de Tkinter."""
     root = tk.Tk()
     auth_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'auth.db')
     auth_service = AuthenticationService(auth_path)
@@ -19,6 +20,7 @@ def main():
         auth_service.ensure_admin(admin_password)
 
     def mostrar_login():
+        """Reconstruye la pantalla de entrada al iniciar o cerrar una sesión."""
         # Limpiar todos los widgets de la ventana actual
         for widget in root.winfo_children():
             widget.destroy()
@@ -27,6 +29,7 @@ def main():
         LoginScreen(root, auth_service=auth_service, on_login_success=ir_a_principal)
 
     def ir_a_principal(session_token):
+        """Abre el panel principal después de verificar el token de sesión."""
         auth_service.require_authenticated(session_token)
         # El atajo del login no debe reiniciar la aplicación al usar el panel.
         root.unbind('<Return>')

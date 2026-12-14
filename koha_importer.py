@@ -14,6 +14,7 @@ class KohaResponseParser:
 
     @staticmethod
     def _resultado(estado):
+        """Normaliza los estados de Koha al resultado usado en la conciliación."""
         valor = str(estado).strip().upper()
         if valor in ('IMPORTED', 'ACEPTADO', 'OK', 'ADDED', 'SUCCESS', '1', 'UPDATED'):
             return 'ACEPTADO'
@@ -39,6 +40,7 @@ class KohaResponseParser:
 
     @staticmethod
     def _parsear_csv(ruta: str, delimitador: str) -> Tuple[List[Dict], int, int]:
+        """Lee resultados tabulares y valida los datos requeridos de cada ficha."""
         registros = []
         aceptados = 0
         rechazados = 0
@@ -123,6 +125,7 @@ class KohaResponseParser:
 
     @staticmethod
     def _parsear_json(ruta: str) -> Tuple[List[Dict], int, int]:
+        """Lee los resultados de una importación a partir de un documento JSON."""
         with open(ruta, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
 
@@ -207,6 +210,7 @@ class KohaResponseParser:
 
     @staticmethod
     def _extraer_entero(valor: str):
+        """Convierte un identificador numérico del reporte si es válido."""
         texto = (valor or '').strip()
         if not re.fullmatch(r'[0-9]{1,50}', texto):
             return None

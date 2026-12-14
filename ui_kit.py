@@ -265,6 +265,7 @@ PREFERENCIAS_PATH = (
 
 
 def _leer_perfil_guardado():
+    """Recupera la preferencia de contraste usada al iniciar la aplicación."""
     try:
         with PREFERENCIAS_PATH.open('r', encoding='utf-8') as archivo:
             preferencia = json.load(archivo)
@@ -304,6 +305,7 @@ def contraste_ratio(texto, fondo):
 
 
 def _normalizar_color(valor):
+    """Convierte un valor de color a la representación usada por la paleta."""
     if not isinstance(valor, str):
         valor = str(valor)
     valor = valor.strip()
@@ -313,6 +315,7 @@ def _normalizar_color(valor):
 
 
 def _mapa_colores(origen, destino):
+    """Construye las equivalencias para cambiar el contraste de la interfaz."""
     def mapa_tokens(tokens):
         resultado = {}
         for token_origen, token_destino in tokens:
@@ -367,11 +370,13 @@ def _mapa_colores(origen, destino):
 
 
 def _remapear_color(valor, mapa, opcion='foreground'):
+    """Aplica la equivalencia de color que corresponde a una opción del control."""
     opciones = mapa.get(opcion, mapa['foreground'])
     return opciones.get(_normalizar_color(valor), valor)
 
 
 def _tipo_opcion_color(opcion):
+    """Clasifica la opción de color para aplicar la equivalencia adecuada."""
     if opcion in (
         'background', 'activebackground', 'selectbackground',
         'troughcolor', 'buttonbackground', 'fieldbackground',
@@ -389,6 +394,7 @@ def _tipo_opcion_color(opcion):
 
 
 def _normalizar_configuracion_estilo(configuracion, mapa):
+    """Adapta colores de configuración a la paleta activa."""
     opciones_color = {
         'background', 'foreground', 'fieldbackground', 'bordercolor',
         'lightcolor', 'darkcolor', 'troughcolor', 'selectbackground',
@@ -406,6 +412,7 @@ def _normalizar_configuracion_estilo(configuracion, mapa):
 
 
 def _normalizar_mapa_estilo(mapas, mapa):
+    """Adapta los colores de los estados de un estilo ttk."""
     opciones_color = {
         'background', 'foreground', 'fieldbackground', 'bordercolor',
         'lightcolor', 'darkcolor', 'troughcolor', 'selectbackground',
@@ -452,12 +459,14 @@ def guardar_preferencia_contraste(perfil, ruta=None):
 
 
 def _recorrer_widgets(widget):
+    """Enumera los controles descendientes de una ventana."""
     yield widget
     for hijo in widget.winfo_children():
         yield from _recorrer_widgets(hijo)
 
 
 def _recolorear_widget(widget, mapa):
+    """Actualiza los colores de un control ya creado."""
     opciones_color = {
         'background', 'foreground', 'activebackground', 'activeforeground',
         'disabledforeground', 'highlightbackground', 'highlightcolor',
@@ -518,6 +527,7 @@ def _recolorear_widget(widget, mapa):
 
 
 def _recolorear_estilos(raiz, mapa, perfil):
+    """Aplica la nueva paleta a los estilos de la ventana."""
     estilo = ttk.Style(raiz)
     nombres = set()
     for widget in _recorrer_widgets(raiz):
@@ -679,6 +689,7 @@ def _recolorear_estilos(raiz, mapa, perfil):
 
 
 def _actualizar_modulos_importadores(perfil):
+    """Actualiza las referencias de color en módulos ya cargados."""
     paleta = PALETAS_CONTRASTE[perfil]
     # Las pantallas existentes importan estos colores directamente desde ui_kit.
     for nombre in ('gui_app', 'login_screen', 'panel_lotes'):
@@ -746,6 +757,7 @@ def aplicar_contraste(raiz, perfil, guardar=True):
 
 
 def abrir_selector_contraste(parent):
+    """Abre el diálogo para previsualizar y elegir una paleta."""
     ventana = tk.Toplevel(parent)
     ventana.title('Contraste y lectura')
     ventana.transient(parent.winfo_toplevel())

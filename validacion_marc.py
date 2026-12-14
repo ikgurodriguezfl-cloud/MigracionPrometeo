@@ -26,6 +26,8 @@ AVISO = 'Advertencia'
 
 @dataclass(frozen=True)
 class Incidencia:
+    """Representa un hallazgo de validación con su ubicación y gravedad."""
+
     gravedad: str
     campo: str
     detalle: str
@@ -35,6 +37,7 @@ class Incidencia:
     codigo: str = ''
 
     def texto(self):
+        """Presenta el diagnóstico técnico con su campo y regla de origen."""
         lugar = self.campo + ('$' + self.subcampo if self.subcampo else '')
         if self.ocurrencia:
             lugar += f' ({self.ocurrencia})'
@@ -42,13 +45,17 @@ class Incidencia:
 
 
 def estado_ficha(incidencias):
+    """Calcula el estado a partir de la gravedad de las incidencias vigentes."""
     if any(i.gravedad == ERROR for i in incidencias):
         return 'Con errores'
     return 'Con advertencias' if incidencias else 'Válida'
 
 
 class FrameworkKoha(dict):
+    """Organiza las reglas de Koha y sus campos y subcampos obligatorios."""
+
     def __init__(self, reglas):
+        """Indexa las reglas del framework para consultarlas durante la validación."""
         super().__init__(reglas)
         self.campos_obligatorios = set()
         self.subcampos_obligatorios = {}
@@ -62,6 +69,7 @@ class FrameworkKoha(dict):
 
 
 def cargar_framework(ruta):
+    """Carga las reglas opcionales de Koha desde un CSV."""
     if not ruta:
         return {}
     ruta = Path(ruta)
@@ -106,10 +114,12 @@ def _leer_framework(ruta, fecha, tamano):
 
 
 def regla_campo(tag):
+    """Busca la definición del campo en el catálogo MARC21 y en las reglas locales."""
     return CATALOGO['campos'].get(tag) or LOCALES.get(tag)
 
 
 def es_repetible(tag, perfil=None):
+    """Combina las reglas MARC21 y de Koha sobre campos repetidos."""
     perfil = perfil or {}
     regla = regla_campo(tag)
     local = perfil.get((tag, ''))
@@ -120,6 +130,7 @@ def es_repetible(tag, perfil=None):
 
 
 def _material(leader):
+    """Identifica las reglas de datos fijos aplicables según la cabecera MARC."""
     tipo = leader[6]
     if tipo in 'at':
         return 'CONTINUING RESOURCES' if tipo == 'a' and leader[7] in 'bis' else 'BOOKS'
@@ -152,6 +163,7 @@ def fuente_catalogacion_008(codigo):
 
 
 def _revisar_008(valor, leader, problemas):
+    """Comprueba la longitud, la fecha y los códigos del campo de datos fijos."""
     def error(pos, texto):
         problemas.append(Incidencia(ERROR, '008', f'{pos} · {texto}'))
     if len(valor) != 40:
@@ -183,6 +195,7 @@ def _revisar_008(valor, leader, problemas):
 
 
 def isbn_valido(valor):
+    """Comprueba el formato y el dígito verificador de un ISBN."""
     numero = re.sub(r'[\s-]', '', valor.split('(', 1)[0]).upper()
     if re.fullmatch(r'\d{9}[\dX]', numero):
         return sum((10 - i) * (10 if c == 'X' else int(c))
@@ -193,6 +206,7 @@ def isbn_valido(valor):
     return False
 
 def validar_ficha(record, perfil=None):
+    """Reúne errores bloqueantes y avisos de calidad del registro bibliográfico."""
     perfil = perfil or {}
     issues = []
     leader = str(record.leader)
@@ -372,6 +386,7 @@ def _leer_iso(datos):
 
 
 def _leer_xml(xml):
+    """Lee y comprueba la representación MARCXML."""
     q = '{' + NAMESPACE + '}'
     root = ET.fromstring(xml)
     if root.tag == q + 'collection' and len(root) == 1:
@@ -400,6 +415,7 @@ def _leer_xml(xml):
 
 
 def inspeccionar_copias(xml, iso, perfil=None, duplicado=False):
+    """Compara las dos representaciones MARC y valida el contenido recuperado."""
     issues = []
     copias = []
     for campo, leer, valor in [('MARCXML', _leer_xml, xml), ('ISO2709', _leer_iso, iso)]:

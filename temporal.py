@@ -1,3 +1,7 @@
+"""Prueba manual de conexión MySQL para un entorno local."""
+
+import os
+
 import pymysql
 
 try:
@@ -5,7 +9,7 @@ try:
         host='localhost',
         port=3306,
         user='root',
-        password='alpha1234',
+        password=os.environ['PROMETEO_MYSQL_PASSWORD'],
         database='prometeo_marc',
         charset='utf8mb4'
     )

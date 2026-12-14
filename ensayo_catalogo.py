@@ -26,11 +26,13 @@ from verificar_integracion import mysql_temporal
 
 
 def verificar(condicion, mensaje):
+    """Detiene el ensayo si una comprobación del catálogo falla."""
     if not condicion:
         raise RuntimeError(mensaje)
 
 
 def ejecutar_rango(datos):
+    """Migra y verifica un rango independiente de fichas con el motor de la aplicación."""
     ruta, config, opciones, numero, inicio, fin, total, salida = datos
     pyodbc.pooling = False
     copia = ruta / 'catalogo.mdb'
@@ -38,6 +40,7 @@ def ejecutar_rango(datos):
 
     class LectorRango(AccessReader):
         def iterar_bloques(self, limite=None, tamano=250):
+            """Lee fichas únicamente dentro del rango asignado al proceso."""
             campos = self.CAMPOS_REQUERIDOS['FICHAS']
             with closing(self.conn.cursor()) as cur:
                 cur.execute('SELECT ' + ','.join(campos) + ' FROM FICHAS '
@@ -57,6 +60,7 @@ def ejecutar_rango(datos):
     avance = 0
 
     def notificar(*args):
+        """Recibe las actualizaciones del motor durante el ensayo sin interfaz."""
         nonlocal avance
         actual = h.obtener(lote.id, resumen=True)
         if actual.procesados >= avance + 10000:
@@ -119,6 +123,7 @@ def ejecutar_rango(datos):
 
 
 def main():
+    """Ejecuta el ensayo de volumen con rangos independientes y un destino temporal."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('archivo', type=Path)
     args = parser.parse_args()

@@ -34,6 +34,7 @@ class MarcConverter:
                  homebranch: Optional[str] = None,
                  holdingbranch: Optional[str] = None,
                  mapping_path: Optional[str] = None, edicion_dewey: str = ''):
+        """Carga las reglas y combina sus valores predeterminados con los ajustes del lote."""
         self.mapping_path = Path(mapping_path) if mapping_path else self.CONFIGURACION_DEFAULT
         self.mapping = self._cargar_mapeo(self.mapping_path)
         self.mapping_version = self.mapping['version']
@@ -65,6 +66,7 @@ class MarcConverter:
 
     @staticmethod
     def _cargar_mapeo(ruta: Path) -> Dict:
+        """Valida el archivo de mapeo antes de procesar fichas."""
         try:
             documento = json.loads(ruta.read_text(encoding='utf-8'))
         except (OSError, json.JSONDecodeError) as exc:
@@ -103,6 +105,7 @@ class MarcConverter:
 
     @classmethod
     def mapping_defaults(cls, mapping_path: Optional[str] = None) -> Dict:
+        """Devuelve los valores predeterminados declarados por el mapeo."""
         mapping = cls._cargar_mapeo(Path(mapping_path) if mapping_path else cls.CONFIGURACION_DEFAULT)
         return deepcopy(mapping['mappings'].get('status', {}).get('default', {}))
 
@@ -119,6 +122,7 @@ class MarcConverter:
 
     @staticmethod
     def _limpiar(valor) -> Optional[str]:
+        """Normaliza un valor de Access antes de mapearlo a MARC."""
         if valor is None:
             return None
         texto = str(valor).replace('\r\n', '\n').replace('\r', '\n').strip()
@@ -126,6 +130,7 @@ class MarcConverter:
 
     @staticmethod
     def _incidencia(incidencias, regla, tipo, detalle, codigo=''):
+        """Acumula una observación de conversión cuando el llamador solicita el detalle."""
         if incidencias is not None:
             incidencias.append({
                 'referencia': regla,
@@ -134,6 +139,7 @@ class MarcConverter:
             })
 
     def _valor_fuente(self, nombre, datos, descriptor, regla, incidencias):
+        """Lee un dato de origen y documenta los casos faltantes o ambiguos."""
         valor = datos.get(nombre)
         if valor is None or (isinstance(valor, str) and not valor.strip()):
             politica = descriptor.get('on_missing', 'omit')
@@ -162,6 +168,7 @@ class MarcConverter:
 
     def _resolver(self, descriptor, ficha, ejemplar, incidencias, regla,
                   runtime_mappings):
+        """Ejecuta la operación declarada para obtener un valor MARC."""
         if 'literal' in descriptor:
             return self._limpiar(descriptor['literal'])
         if 'setting' in descriptor:
@@ -224,6 +231,7 @@ class MarcConverter:
         return texto
 
     def _resolver_fecha_005(self, descriptor, ficha, incidencias, regla):
+        """Obtiene la fecha de modificación que se escribe en el campo 005."""
         for nombre in descriptor['sources']:
             fecha = ficha.get(nombre)
             if fecha is None or (isinstance(fecha, str) and not fecha.strip()):
@@ -251,6 +259,7 @@ class MarcConverter:
         return None
 
     def _resolver_posiciones(self, descriptor, ficha, incidencias, regla):
+        """Construye un campo de longitud fija según las posiciones del mapeo."""
         campos = [' '] * descriptor['length']
         for posicion in descriptor['positions']:
             inicio = posicion['start']
@@ -298,6 +307,7 @@ class MarcConverter:
 
     def _resolver_subcampo(self, descriptor, ficha, ejemplar, incidencias,
                            regla, runtime_mappings):
+        """Resuelve el valor de un subcampo y combina volumen y tomo cuando corresponde."""
         transformacion = descriptor.get('transform')
         if transformacion == 'volume_tomo':
             partes = []
@@ -396,6 +406,7 @@ class MarcConverter:
         return ''.join(campos)
 
     def _idiomas_access(self, contenido):
+        """Extrae los códigos de idioma que se pueden interpretar."""
         normalizado = re.sub(r'[\s.,;/-]', '', contenido).lower()
         if not re.fullmatch(r'(?:[a-z]{3})+', normalizado):
             return []
@@ -406,6 +417,7 @@ class MarcConverter:
         return codigos
 
     def _subcampos_access(self, contenido, transformacion, tag, incidencias):
+        """Interpreta el contenido compacto de las etiquetas MARC de Prometeo."""
         contenido = contenido.replace('\r\n', '\n').replace('\r', '\n')
         # Si el origen ya expresa subcampos MARC, se respetan sus límites.
         if '\x1f' in contenido:
@@ -456,6 +468,7 @@ class MarcConverter:
 
     def _agregar_regla(self, record, regla, ficha, ejemplar, incidencias,
                        runtime_mappings):
+        """Agrega al registro el campo definido por una regla de mapeo."""
         tag = regla['tag']
         referencia = tag
         if 'source_tag' in regla:
@@ -568,6 +581,7 @@ class MarcConverter:
         return record
 
     def record_a_marcxml(self, record: Record) -> str:
+        """Serializa el registro como MARCXML."""
         iso2709 = record.as_marc()
         registro_normalizado = next(
             iter(MARCReader(BytesIO(iso2709), to_unicode=True)), None,
@@ -596,7 +610,9 @@ class MarcConverter:
         return marcxml
 
     def record_a_iso2709(self, record: Record) -> bytes:
+        """Serializa el registro en el formato binario ISO 2709."""
         return record.as_marc()
 
     def record_a_json(self, record: Record) -> str:
+        """Serializa el registro para su consulta en JSON."""
         return json.dumps(record.as_dict(), ensure_ascii=False, indent=2)

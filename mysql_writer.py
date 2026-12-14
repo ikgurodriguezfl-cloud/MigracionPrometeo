@@ -11,7 +11,10 @@ from permissions import requerir_permiso, motivo_bloqueo_correccion
 
 
 class MySQLWriter:
+    """Persiste y consulta el catálogo intermedio y su revisión en MySQL."""
+
     def __init__(self, config: Dict):
+        """Prepara el acceso al destino para una colección y difiere la conexión."""
         self.config = config
         self.coleccion_id = config.get('coleccion_id') or ''
         self.framework = {}
@@ -19,6 +22,7 @@ class MySQLWriter:
         self._en_transaccion_ficha = False
 
     def connect(self):
+        """Abre una conexión con modo estricto y comprueba el esquema por colección."""
         self._conn = pymysql.connect(
             host=self.config.get('host', 'localhost'),
             port=int(self.config.get('port', 3306)),
@@ -69,12 +73,14 @@ class MySQLWriter:
                 cur.execute("SELECT RELEASE_LOCK(CONCAT('nexomarc.',MD5(DATABASE())))")
 
     def close(self):
+        """Libera la conexión al catálogo."""
         if self._conn:
             self._conn.close()
             self._conn = None
 
     @property
     def conn(self):
+        """Devuelve la conexión activa o la abre bajo demanda."""
         if self._conn is None:
             self.connect()
         return self._conn
@@ -102,6 +108,7 @@ class MySQLWriter:
             tmp.close()
 
     def test_connection(self) -> bool:
+        """Comprueba si el destino acepta la conexión."""
         try:
             self.connect()
             self.close()
@@ -110,6 +117,7 @@ class MySQLWriter:
             return False
 
     def crear_tablas(self):
+        """Crea las tablas de catálogo, revisión y conciliación y verifica su estructura."""
         with self.conn.cursor() as cur:
             cur.execute("""
                 CREATE TABLE IF NOT EXISTS registros_marc (
@@ -255,6 +263,7 @@ class MySQLWriter:
     def insertar_log(self, nivel: str, mensaje: str,
                      id_ficha: Optional[int] = None,
                      id_ejemplar: Optional[str] = None):
+        """Registra un evento de migración con su referencia de ficha o ejemplar."""
         with self.conn.cursor() as cur:
             cur.execute(
                 'INSERT INTO log_migracion (nivel, mensaje, id_ficha, id_ejemplar) VALUES (%s,%s,%s,%s)',
@@ -264,6 +273,7 @@ class MySQLWriter:
             self.conn.commit()
 
     def registrar_existe(self, id_ficha: int) -> bool:
+        """Busca una ficha por su número de origen dentro de la colección."""
         with self.conn.cursor() as cur:
             cur.execute('SELECT id FROM registros_marc WHERE id_ficha_acceso = %s AND coleccion_id = %s', (id_ficha, self.coleccion_id))
             return cur.fetchone() is not None
@@ -298,6 +308,7 @@ class MySQLWriter:
 
     def insertar_registro_marc(self, id_ficha: int, id_control: str,
                                marcxml: str, iso2709: bytes) -> int:
+        """Guarda las representaciones MARCXML e ISO 2709 de una ficha nueva."""
         with self.conn.cursor() as cur:
             cur.execute(
                 'INSERT INTO registros_marc '
@@ -311,6 +322,7 @@ class MySQLWriter:
 
     def actualizar_registro_marc(self, id_ficha: int, id_control: str,
                                  marcxml: str, iso2709: bytes) -> int:
+        """Actualiza el registro existente y protege las correcciones ya aprobadas."""
         with self.conn.cursor() as cur:
             cur.execute(
                 'SELECT id, estado FROM registros_marc '
@@ -337,6 +349,7 @@ class MySQLWriter:
         return id_registro
 
     def insertar_borrador(self, id_ficha, campos_json):
+        """Conserva los campos recuperables de un registro que necesita revisión."""
         # La transacción exterior conserva juntos el borrador, la ficha y sus ejemplares.
         id_registro = self.insertar_registro_marc(id_ficha, str(id_ficha), '', None)
         with self.conn.cursor() as cur:
@@ -348,6 +361,7 @@ class MySQLWriter:
     def insertar_ejemplar(self, id_registro_marc: int, id_ficha: int,
                           ejemplar: Dict, branch_koha: Optional[str],
                           signatura: Optional[str] = None):
+        """Vincula un ejemplar convertido con su ficha en MySQL."""
         with self.conn.cursor() as cur:
             cur.execute(
                 'INSERT INTO ejemplares_marc '
@@ -365,6 +379,7 @@ class MySQLWriter:
 
     @staticmethod
     def _valores_ejemplar(ejemplar, branch_koha, signatura):
+        """Normaliza los datos de origen al orden de columnas usado en MySQL."""
         fecha = ejemplar.get('FechaIngreso')
         numero = ejemplar.get('NumAdqui')
         if numero is not None:
@@ -386,6 +401,7 @@ class MySQLWriter:
 
     @staticmethod
     def _clave_ejemplar(valores):
+        """Genera la referencia para comparar ejemplares al reprocesar."""
         if valores[0] is not None:
             return ('num_adqui', str(valores[0]).strip().casefold())
         return ('datos', *valores[1:])
@@ -435,6 +451,7 @@ class MySQLWriter:
 
     def insertar_ejemplares_faltantes(self, id_ficha, ejemplares,
                                       branch_mapping, signatura=None, *, verificar_origen=False):
+        """Completa los ejemplares sin volver a insertar los ya registrados."""
         with self.conn.cursor() as cur:
             cur.execute(
                 'SELECT id FROM registros_marc WHERE id_ficha_acceso = %s AND coleccion_id = %s FOR UPDATE',
@@ -485,6 +502,7 @@ class MySQLWriter:
 
     def registrar_observacion_revision(self, lote_id, id_ficha, usuario,
                                        observacion):
+        """Guarda una nota de revisión para una ficha del lote."""
         if (not isinstance(lote_id, str) or not lote_id.strip()
                 or len(lote_id) > 40 or type(id_ficha) is not int
                 or id_ficha < 0 or not isinstance(usuario, str)
@@ -520,6 +538,7 @@ class MySQLWriter:
             raise
 
     def listar_observaciones_revision(self, lote_id, id_ficha):
+        """Recupera las notas registradas para una ficha del lote."""
         if (not isinstance(lote_id, str) or not lote_id.strip()
                 or len(lote_id) > 40 or type(id_ficha) is not int
                 or id_ficha < 0):
@@ -534,6 +553,7 @@ class MySQLWriter:
             return cur.fetchall()
 
     def auditoria_revision(self, lote_id):
+        """Recupera las correcciones y observaciones que respaldan la revisión."""
         with self.conn.cursor() as cur:
             cur.execute("SELECT id, id_ficha_acceso, estado, propuesto_por, fecha_creacion, decidido_por, "
                         "fecha_decision FROM correcciones_marc WHERE lote_id=%s ORDER BY id", (lote_id,))
@@ -544,6 +564,7 @@ class MySQLWriter:
         return correcciones, observaciones
 
     def obtener_estadisticas(self) -> Dict:
+        """Consulta los conteos del catálogo intermedio para la colección."""
         with self.conn.cursor() as cur:
             cur.execute('SELECT COUNT(*) AS total FROM registros_marc WHERE coleccion_id=%s', (self.coleccion_id,))
             total_registros = cur.fetchone()['total']
@@ -558,6 +579,7 @@ class MySQLWriter:
         }
 
     def obtener_copias(self, fichas):
+        """Recupera las versiones XML y binarias de un grupo acotado de fichas."""
         if not fichas:
             return []
         if len(fichas) > 100 or any(type(f) is not int or f < 0 for f in fichas):
@@ -575,6 +597,7 @@ class MySQLWriter:
             return cur.fetchall()
 
     def obtener_registros_revision(self, fichas):
+        """Coteja las fichas solicitadas y adjunta sus ejemplares y datos de revisión."""
         if not fichas:
             return []
         registros = self.obtener_copias(fichas)
@@ -617,12 +640,14 @@ class MySQLWriter:
 
     @staticmethod
     def huella_registro(marcxml, iso2709):
+        """Identifica la versión exacta de las dos representaciones MARC."""
         xml_bytes = marcxml if isinstance(marcxml, bytes) else str(marcxml or '').encode('utf-8')
         iso_bytes = bytes(iso2709) if iso2709 is not None else b''
         return sha256(xml_bytes + b'\0' + iso_bytes).hexdigest()
 
     @staticmethod
     def _validar_registro_propuesto(marcxml, iso2709, framework=None):
+        """Comprueba ambas copias de la propuesta antes de permitir su aplicación."""
         record, incidencias = inspeccionar_copias(marcxml, iso2709, framework)
         errores = [i.texto() for i in incidencias if i.gravedad == ERROR]
         if errores:
@@ -631,6 +656,7 @@ class MySQLWriter:
 
     def proponer_correccion(self, lote_id, id_ficha, marcxml, iso2709,
                             huella_original, usuario, *, antes_de_confirmar=None):
+        """Guarda una propuesta pendiente vinculada a la versión original de la ficha."""
         self._validar_registro_propuesto(marcxml, iso2709, self.framework)
         self.conn.begin()
         try:
@@ -684,6 +710,7 @@ class MySQLWriter:
             raise
 
     def contar_propuestas_pendientes(self, lote_id):
+        """Cuenta las decisiones aún pendientes en el lote."""
         with self.conn.cursor() as cur:
             cur.execute("SELECT COUNT(*) AS pendientes FROM correcciones_marc "
                         "WHERE lote_id=%s AND estado='PENDIENTE'", (lote_id,))
@@ -700,6 +727,7 @@ class MySQLWriter:
             return len(cur.fetchall())
 
     def listar_correcciones_pendientes(self, lote_id):
+        """Recupera las propuestas que todavía requieren una decisión."""
         with self.conn.cursor() as cur:
             cur.execute(
                 "SELECT c.id, c.lote_id, c.id_ficha_acceso, "
@@ -717,6 +745,7 @@ class MySQLWriter:
 
     def resolver_correccion(self, propuesta_id, lote_id, usuario,
                             aprobar, *, perfil_actual=None, antes_de_aplicar=None):
+        """Aprueba o rechaza una propuesta y protege la ficha frente a cambios simultáneos."""
         # El perfil viene de la sesión, nunca del autor o del contenido de la propuesta.
         requerir_permiso(perfil_actual, 'aprobar_correccion' if aprobar else 'rechazar_correccion')
         estado_final = 'APROBADA' if aprobar else 'RECHAZADA'
@@ -913,11 +942,13 @@ class MySQLWriter:
             raise
 
     def obtener_resumen_koha(self, lote_id: str) -> Optional[dict]:
+        """Devuelve los totales de importación del lote para la colección."""
         with self.conn.cursor() as cur:
             cur.execute("SELECT * FROM importaciones_koha WHERE lote_id = %s AND coleccion_id=%s", (lote_id, self.coleccion_id))
             return cur.fetchone()
 
     def listar_detalle_koha(self, lote_id: str, filtro_estado: str = 'TODOS', busqueda: str = '') -> list:
+        """Consulta los resultados por ficha con filtros de estado y búsqueda."""
         sql = """
             SELECT d.id_ficha_acceso, d.id_control, d.biblionumber_koha,
                    d.resultado, d.causa_rechazo, r.estado AS estado_marc

@@ -7,6 +7,7 @@ class AvisoUsuario(ValueError):
 
 
 def comprobar_propuestas_resueltas(pendientes):
+    """Impide confirmar una revisión mientras tenga propuestas pendientes."""
     if pendientes:
         cantidad = ('Existe 1 propuesta de cambio pendiente' if pendientes == 1
                     else f'Existen {pendientes:,} propuestas de cambio pendientes')

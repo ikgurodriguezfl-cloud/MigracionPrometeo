@@ -59,6 +59,7 @@ def _celda_csv(valor):
 
 
 def texto_incidencias_lote(lote, anteriores=None, mostrar_advertencias=False):
+    """Presenta una muestra de incidencias agrupadas por su causa."""
     bloqueos = lote.bloqueos_marc
     ejemplos = []
     if bloqueos is None and anteriores is not None:
@@ -165,6 +166,7 @@ def escribir_reporte_lote(ruta, lote, demostracion=False, revision=None):
 
 
 def resumir_lotes(lotes):
+    """Agrega conteos del historial para los indicadores del panel."""
     por_estado = {estado: 0 for estado in ESTADOS}
     for lote in lotes:
         por_estado[lote.estado] += 1
@@ -185,6 +187,7 @@ def _clave_fecha_actividad(fecha):
 
 
 def datos_reporte_actividad_mensual(lotes, anio, mes):
+    """Selecciona la actividad del mes y reúne sus totales."""
     if type(anio) is not int or not 1 <= anio <= 9999:
         raise ValueError('El año del reporte no es válido.')
     if type(mes) is not int or not 1 <= mes <= 12:
@@ -252,6 +255,7 @@ def _texto_para_pdf(valor):
 
 
 def crear_reporte_actividad_mensual_pdf(ruta, lotes, anio, mes):
+    """Genera el PDF de actividad para el período solicitado."""
     datos = datos_reporte_actividad_mensual(lotes, anio, mes)
     if not datos['eventos']:
         raise ValueError('No hay actividad registrada en el mes seleccionado.')
@@ -462,6 +466,7 @@ def crear_reporte_actividad_mensual_pdf(ruta, lotes, anio, mes):
 
 def filtrar_lotes(lotes, estado='Todos', periodo='Todo el historial',
                   orden='Más recientes', hoy=None):
+    """Aplica los criterios de estado, período y orden al historial."""
     estados_validos = ('Todos', *ESTADOS.values())
     if estado not in estados_validos:
         raise ValueError(f'Estado de historial no reconocido: {estado}')
@@ -503,6 +508,7 @@ def filtrar_lotes(lotes, estado='Todos', periodo='Todo el historial',
 
 
 def datos_grafico(lotes, resumen, tipo):
+    """Prepara las series de datos para el gráfico seleccionado."""
     if tipo == 'Estado de los lotes':
         return (
             'Cantidad de migraciones por estado',
@@ -544,6 +550,7 @@ def datos_grafico(lotes, resumen, tipo):
 
 
 def campos_desde_marcxml(contenido):
+    """Extrae los campos MARCXML y los prepara para la vista."""
     if not contenido:
         raise ValueError('El registro no contiene MARCXML.')
     try:
@@ -595,6 +602,7 @@ def campos_desde_marcxml(contenido):
 
 
 def campos_desde_iso2709(contenido):
+    """Extrae los campos de la copia binaria para consulta."""
     if not contenido:
         raise ValueError('El registro no contiene MARC ISO2709 para recuperación.')
     try:
@@ -633,6 +641,7 @@ def campos_desde_iso2709(contenido):
 
 
 def campos_para_revision(registro):
+    """Obtiene los campos a mostrar y recurre a la copia disponible si hace falta."""
     try:
         return campos_desde_marcxml(registro.get('marca_marcxml')), ''
     except ValueError as error_xml:
@@ -686,6 +695,7 @@ def cambios_propuesta(actuales, propuestos):
 
 
 def ejemplares_desde_registro_marc(registro):
+    """Recupera información de ejemplares a partir de sus campos MARC."""
     try:
         record = record_desde_iso2709(registro.get('marca_iso2709'))
     except ValueError as error_iso:
@@ -730,6 +740,7 @@ def ejemplares_desde_registro_marc(registro):
 
 
 def record_desde_iso2709(contenido):
+    """Carga el registro binario para la edición."""
     if not contenido:
         raise ValueError('El registro no contiene MARC ISO2709 para editar.')
     try:
@@ -742,6 +753,7 @@ def record_desde_iso2709(contenido):
 
 
 def record_para_edicion(registro):
+    """Recupera la representación MARC que puede abrirse en el editor."""
     if registro.get('borrador_marc'):
         return next(iter(JSONReader(StringIO(registro['borrador_marc'])))), 'Borrador recuperado de la migración. Corrige los campos indicados.'
     errores = []
@@ -779,6 +791,7 @@ def record_para_edicion(registro):
 
 
 def incidencias_revision(registro, perfil):
+    """Vuelve a validar las copias actuales para mostrar el estado vigente."""
     _, issues = inspeccionar_copias(registro.get('marca_marcxml'), registro.get('marca_iso2709'),
                                     perfil, registro.get('duplicado'))
     if registro.get('borrador_marc'):
@@ -788,12 +801,14 @@ def incidencias_revision(registro, perfil):
 
 
 def texto_subcampos(campo):
+    """Serializa los subcampos para el formulario de edición."""
     def escapar(valor):
         return valor.replace('\\', '\\\\').replace('|', '\\|')
     return ' | '.join(f'${sf.code} {escapar(sf.value)}' for sf in campo.subfields)
 
 
 def parsear_subcampos(texto):
+    """Interpreta la entrada del editor y respeta los separadores escapados."""
     partes = []
     actual = []
     chars = iter(texto)
@@ -819,6 +834,7 @@ def parsear_subcampos(texto):
 
 
 def campo_desde_editor(tag, indicadores, contenido):
+    """Construye un campo PyMARC a partir del formulario."""
     tag = tag.strip()
     if not re.fullmatch(r'[0-9]{3}', tag):
         raise AvisoUsuario('Escribe un número de campo de tres dígitos, por ejemplo: 245.')
@@ -838,6 +854,7 @@ def campo_desde_editor(tag, indicadores, contenido):
 
 
 def serializar_registro(record, perfil=None):
+    """Comprueba la propuesta y devuelve sus dos representaciones MARC."""
     errores = [i.texto() for i in validar_ficha(record, perfil) if i.gravedad == ERROR_MARC]
     if errores:
         raise ValueError('\n'.join(errores))
@@ -848,12 +865,15 @@ def serializar_registro(record, perfil=None):
 
 
 class PanelLotes(ttk.Frame):
+    """Presenta el historial, los resultados y las herramientas de revisión."""
+
     def __init__(self, parent, listar, politica, iniciar, exportar, revisar,
                  proponer, listar_propuestas, resolver_propuesta,
                  listar_observaciones, registrar_observacion,
                  conexiones, detener, reprocesar, obtener, publicar, framework=None,
                  posicion_convertida=None, bloqueos_anteriores=None,
                  confirmar_revision=None, descargar_informe=None, contar_pendientes=None):
+        """Conecta el panel con las operaciones de migración y revisión."""
         super().__init__(parent, padding=24, style='Panel.TFrame')
         self.framework = framework or dict
         self.listar = listar
@@ -995,6 +1015,7 @@ class PanelLotes(ttk.Frame):
                    background=[('active', SUPERFICIE_ALT), ('pressed', PRIMARIO_SUAVE)])
 
     def _crear(self):
+        """Construye el panel de lotes y sus vistas."""
         self.columnconfigure(0, weight=1)
         self.rowconfigure(4, weight=1)
 
@@ -1577,6 +1598,7 @@ class PanelLotes(ttk.Frame):
         self._mostrar_pagina_historial('lista')
 
     def _mostrar_pagina_historial(self, pagina):
+        """Activa la página solicitada dentro del historial."""
         if pagina not in self._historial_paginas:
             raise ValueError(f'Vista de historial no reconocida: {pagina}')
         self._historial_pagina_actual = pagina
@@ -1587,6 +1609,7 @@ class PanelLotes(ttk.Frame):
         self._mostrar_pagina_historial('lista')
 
     def _mostrar_detalle(self, clave):
+        """Abre la vista de detalle correspondiente al lote seleccionado."""
         if clave not in self._detalle_vistas:
             raise ValueError(f'Vista de detalle no reconocida: {clave}')
         self._detalle_actual = clave
@@ -1603,6 +1626,7 @@ class PanelLotes(ttk.Frame):
         self._notificar_ruta()
 
     def _consultar_bloqueos_anteriores(self):
+        """Recupera el conteo de bloqueos de lotes antiguos en segundo plano."""
         lote = self.lote_actual()
         if (not lote or lote.bloqueos_marc is not None or lote.version_mapeo != '2.2'
                 or lote.id in self._conteos_anteriores or not self.bloqueos_anteriores):
@@ -1625,6 +1649,7 @@ class PanelLotes(ttk.Frame):
         Thread(target=consultar, daemon=True).start()
 
     def _mostrar_vista(self, clave):
+        """Activa una vista del panel y actualiza sus indicadores."""
         if clave not in self._vistas_contenido:
             raise ValueError(f'Vista de panel no reconocida: {clave}')
         self._vista_actual = clave
@@ -1653,6 +1678,7 @@ class PanelLotes(ttk.Frame):
         self._notificar_ruta()
 
     def ruta_actual(self):
+        """Describe la ubicación actual para la navegación de la aplicación."""
         vista = getattr(self, '_vista_actual', 'resumen')
         nombres_vista = {
             'resumen': 'Resumen',
@@ -1683,6 +1709,7 @@ class PanelLotes(ttk.Frame):
         return 'Inicio / Historial / Detalle del lote'
 
     def _notificar_ruta(self):
+        """Publica la ubicación activa al contenedor de navegación."""
         if (hasattr(self, 'lbl_ruta_detalle')
                 and getattr(self, '_historial_pagina_actual', None) == 'detalle'):
             lote = self.lote_actual()
@@ -1696,11 +1723,13 @@ class PanelLotes(ttk.Frame):
             )
 
     def _cambiar_modo(self):
+        """Actualiza el panel al alternar entre datos reales y de demostración."""
         self.seleccionado = None
         self._mostrar_pagina_historial('lista')
         self.actualizar()
 
     def actualizar(self, seleccionar=None):
+        """Recarga los resúmenes y conserva la selección cuando es posible."""
         self.lotes = lotes_de_ejemplo() if self.demo.get() else self.listar()
         if self.demo.get():
             self.aviso.config(
@@ -1774,6 +1803,7 @@ class PanelLotes(ttk.Frame):
         self._pintar_detalle()
 
     def _pintar_recientes(self):
+        """Presenta los lotes recientes en la página de inicio."""
         for widget in self.lista_recientes.winfo_children():
             widget.destroy()
         recientes = sorted(
@@ -1833,6 +1863,7 @@ class PanelLotes(ttk.Frame):
         self._mostrar_pagina_historial('detalle')
 
     def _pintar_grafico(self):
+        """Dibuja el resumen visual de los lotes filtrados."""
         if not hasattr(self, 'grafico'):
             return
         self.grafico.delete('all')
@@ -1877,6 +1908,7 @@ class PanelLotes(ttk.Frame):
             )
 
     def _exportar_historial(self):
+        """Guarda una copia tabular del historial visible."""
         if (self.demo.get() or not self.lotes
                 or not self.politica(None, False).get('exportar_historial')):
             return
@@ -1931,6 +1963,7 @@ class PanelLotes(ttk.Frame):
             messagebox.showerror('No se pudo exportar el historial', mensaje_error(exc, 'No se pudo guardar el historial. Elige una carpeta donde puedas guardar archivos y comprueba el espacio disponible.'), parent=self)
 
     def _imprimir_reporte_mensual(self):
+        """Abre la preparación del informe de actividad mensual."""
         if (self.demo.get() or not self.lotes
                 or not self.politica(None, False).get('exportar_historial')):
             return
@@ -2218,6 +2251,7 @@ class PanelLotes(ttk.Frame):
         ventana.grab_set()
 
     def seleccionar_real(self, identificador):
+        """Ubica y selecciona un lote del historial real."""
         self.demo.set(False)
         self.filtro.set('Todos')
         self.filtro_periodo.set('Todo el historial')
@@ -2228,6 +2262,7 @@ class PanelLotes(ttk.Frame):
         self._mostrar_pagina_historial('detalle')
 
     def _pintar_tabla(self):
+        """Rellena la tabla con los lotes de la página actual."""
         seleccion_anterior = self.seleccionado
         self.tabla.delete(*self.tabla.get_children())
         for estado, colores in COLORES_ESTADO_LOTE.items():
@@ -2300,6 +2335,7 @@ class PanelLotes(ttk.Frame):
         return next((lote for lote in self.lotes if lote.id == self.seleccionado), None)
 
     def _pintar_detalle(self):
+        """Actualiza la información y las acciones del lote seleccionado."""
         lote = self.lote_actual()
         if lote is None:
             self.identificador.config(text='Ningún lote seleccionado')
@@ -2476,6 +2512,7 @@ class PanelLotes(ttk.Frame):
             self.exportar(lote.id)
 
     def _revisar(self):
+        """Abre la revisión individual y prepara la carga paginada de fichas."""
         lote = self.lote_actual()
         if not lote or not self.politica(lote, self.demo.get())['revision']:
             return
@@ -2529,6 +2566,7 @@ class PanelLotes(ttk.Frame):
         cambios_aplicados = False
 
         def cerrar_revision():
+            """Cierra la revisión y coordina la actualización del panel."""
             self._historial_paginas.pop('revision', None)
             ventana.destroy()
             if cambios_aplicados:
@@ -2550,6 +2588,7 @@ class PanelLotes(ttk.Frame):
         texto_ruta = tk.StringVar(ventana, value=ruta_texto)
 
         def actualizar_pendientes(*, exigir=False):
+            """Consulta cuántas propuestas del lote faltan por resolver."""
             try:
                 cantidad = self.contar_pendientes(lote.id)
                 texto_pendientes.set(f'Propuestas pendientes: {cantidad:,}')
@@ -2563,6 +2602,7 @@ class PanelLotes(ttk.Frame):
                 comprobar_propuestas_resueltas(cantidad)
 
         def confirmar_revision():
+            """Solicita la confirmación y refresca la evidencia del lote."""
             if self.confirmar_revision is None:
                 messagebox.showerror(
                     'No se pudo confirmar la revisión',
@@ -2876,6 +2916,7 @@ class PanelLotes(ttk.Frame):
                 aplicar_filtro(conservar=True)
 
         def mostrar_registro(_evento=None):
+            """Actualiza los datos bibliográficos, ejemplares e incidencias de la ficha."""
             seleccion = lista_registros.selection()
             if not seleccion:
                 return
@@ -2983,6 +3024,7 @@ class PanelLotes(ttk.Frame):
             texto_xml.configure(state='disabled')
 
         def registrar_observacion():
+            """Abre el formulario de observaciones para la ficha actual."""
             registro = registro_seleccionado[0]
             if (registro is None or not self.politica(
                     lote, self.demo.get()).get('registrar_observacion')):
@@ -3021,6 +3063,7 @@ class PanelLotes(ttk.Frame):
             tabla_notas.configure(yscrollcommand=notas_scroll.set)
 
             def cargar_observaciones():
+                """Recupera y presenta las observaciones guardadas."""
                 try:
                     # El historial queda acotado a la ficha y al lote abiertos.
                     observaciones = self.listar_observaciones(
@@ -3058,6 +3101,7 @@ class PanelLotes(ttk.Frame):
             )
 
             def guardar_observacion():
+                """Registra la observación introducida para la ficha."""
                 texto = texto_observacion.get('1.0', 'end-1c')
                 try:
                     self.registrar_observacion(
@@ -3087,6 +3131,7 @@ class PanelLotes(ttk.Frame):
             cargar_observaciones()
 
         def editar_registro():
+            """Abre una copia editable de la ficha para proponer correcciones."""
             registro = registro_seleccionado[0]
             if (registro is None
                     or not self.politica(lote, self.demo.get()).get('proponer_correccion')):
@@ -3183,6 +3228,7 @@ class PanelLotes(ttk.Frame):
             campos_editables = list(record.fields)
 
             def firma_registro(registro_marc):
+                """Representa el registro para comparar cambios hechos en el editor."""
                 campos = []
                 for campo in registro_marc.fields:
                     if campo.is_control_field():
@@ -3200,15 +3246,18 @@ class PanelLotes(ttk.Frame):
             firma_original = firma_registro(record)
 
             def registro_editado():
+                """Reconstruye la ficha a partir de los campos editados."""
                 propuesta = Record(force_utf8=True)
                 propuesta.leader = leader_var.get()
                 propuesta.fields = list(campos_editables)
                 return propuesta
 
             def hay_cambios():
+                """Comprueba si el contenido propuesto difiere del registro inicial."""
                 return firma_registro(registro_editado()) != firma_original
 
             def presentar_campos(seleccionar=None):
+                """Recarga la tabla de campos editables y sus avisos."""
                 tabla_edicion.delete(*tabla_edicion.get_children())
                 problemas = validar_ficha(registro_editado(), perfil)
                 ocurrencias = {}
@@ -3245,6 +3294,7 @@ class PanelLotes(ttk.Frame):
                 actualizar_modo_editor(False)
 
             def seleccionar_campo(_evento=None):
+                """Carga en el formulario el campo seleccionado y su diagnóstico."""
                 seleccion = tabla_edicion.selection()
                 if not seleccion:
                     limpiar_formulario()
@@ -3269,6 +3319,7 @@ class PanelLotes(ttk.Frame):
                 actualizar_modo_editor(True)
 
             def campo_validado(indice=None):
+                """Construye y comprueba el campo antes de insertarlo o reemplazarlo."""
                 campo = campo_desde_editor(
                     tag_var.get(), indicadores_var.get(),
                     contenido_editor.get('1.0', 'end-1c'),
@@ -3280,6 +3331,7 @@ class PanelLotes(ttk.Frame):
                 return campo
 
             def guardar_campo():
+                """Aplica el cambio a la copia de trabajo del editor."""
                 seleccion = tabla_edicion.selection()
                 indice = int(seleccion[0]) if seleccion else None
                 try:
@@ -3295,6 +3347,7 @@ class PanelLotes(ttk.Frame):
                 presentar_campos(indice)
 
             def eliminar_campo():
+                """Retira el campo seleccionado de la copia de trabajo."""
                 seleccion = tabla_edicion.selection()
                 if not seleccion:
                     messagebox.showwarning(
@@ -3350,6 +3403,7 @@ class PanelLotes(ttk.Frame):
                 actualizar_estado_envio()
 
             def enviar_propuesta():
+                """Valida la ficha editada y envía sus copias como una propuesta."""
                 nonlocal cambios_aplicados
                 seleccion = tabla_edicion.selection()
                 if seleccion:
@@ -3445,6 +3499,7 @@ class PanelLotes(ttk.Frame):
                 formulario_estado.configure(text=pendiente.detalle)
 
         def revisar_propuestas():
+            """Abre la lista de propuestas pendientes y su comparación."""
             if not self.politica(lote, self.demo.get()).get('aprobar_correccion'):
                 return
             try:
@@ -3533,6 +3588,7 @@ class PanelLotes(ttk.Frame):
             estado_propuesta.grid(row=3, column=0, sticky='ew', padx=14)
 
             def pintar_propuesta(_evento=None):
+                """Muestra las diferencias y habilita las decisiones autorizadas."""
                 boton_aprobar.configure(state='disabled')
                 boton_rechazar.configure(state='disabled')
                 seleccion = propuesta_tabla.selection()
@@ -3594,6 +3650,7 @@ class PanelLotes(ttk.Frame):
                 )
 
             def resolver_seleccion(aprobar):
+                """Confirma la decisión y marca la revisión para refrescar sus fichas."""
                 nonlocal indice_estados, refrescar_revision, cambios_aplicados, generacion_filtro
                 seleccion = propuesta_tabla.selection()
                 if not seleccion:
@@ -3677,6 +3734,7 @@ class PanelLotes(ttk.Frame):
             return len(indice_estados[filtro_activo]) if filtro_activo and indice_estados is not None else lote.correctos
 
         def aplicar_filtro(_evento=None, conservar=False):
+            """Aplica el filtro de estados y prepara el índice cuando hace falta."""
             nonlocal indice_estados, filtro_activo, generacion_filtro, busqueda_pendiente, filtro_pendiente
             generacion_filtro += 1
             if filtro_pendiente is not None:
@@ -3704,6 +3762,7 @@ class PanelLotes(ttk.Frame):
                 return
             grupos = {estado: [] for estado in opciones_estado.values() if estado}
             def indexar(inicio):
+                """Clasifica las fichas por páginas para evitar una lectura de golpe."""
                 nonlocal indice_estados, filtro_pendiente
                 filtro_pendiente = None
                 if not ventana.winfo_exists() or turno != generacion_filtro:
@@ -3732,6 +3791,7 @@ class PanelLotes(ttk.Frame):
         selector_estado.bind('<<ComboboxSelected>>', aplicar_filtro)
 
         def cargar_pagina(inicio, inicial=None, seleccionar=None):
+            """Cambia la página de fichas y conserva la selección solicitada."""
             nonlocal inicio_pagina, registros_actuales, indice_estados
             try:
                 if filtro_activo and indice_estados is not None:
@@ -3798,6 +3858,7 @@ class PanelLotes(ttk.Frame):
             return True
 
         def buscar_incidencia(direccion):
+            """Navega hasta la ficha con incidencias en la dirección solicitada."""
             actual = registro_seleccionado[0]
             if not actual:
                 return
@@ -3833,6 +3894,7 @@ class PanelLotes(ttk.Frame):
             ttk.Button(saltos, text=etiqueta, command=lambda d=sentido: buscar_incidencia(d)).grid(row=0, column=indice, sticky='ew')
         if self.posicion_convertida:
             def ir_a_ficha():
+                """Busca una ficha por número y carga la página donde aparece."""
                 nonlocal busqueda_pendiente
                 ficha = simpledialog.askinteger('Ir a ficha', 'Número de ficha:', parent=ventana, minvalue=0)
                 if ficha is None:

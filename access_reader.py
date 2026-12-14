@@ -20,6 +20,8 @@ def huella_respaldo(ruta):
 
 
 class AccessReader:
+    """Lee fichas y ejemplares de Prometeo mediante el controlador ODBC."""
+
     # Columnas consultadas posteriormente para convertir fichas y ejemplares.
     CAMPOS_REQUERIDOS = {
         "FICHAS": (
@@ -33,6 +35,7 @@ class AccessReader:
     }
 
     def __init__(self, mdb_path: str, driver: str = "{Microsoft Access Driver (*.mdb, *.accdb)}"):
+        """Conserva la ruta y el controlador de la copia de Access."""
         self.mdb_path = mdb_path
         self.driver = driver
         self.conn_str = (
@@ -42,21 +45,25 @@ class AccessReader:
         self._conn = None
 
     def connect(self):
+        """Abre la conexión ODBC al respaldo seleccionado."""
         self._conn = pyodbc.connect(self.conn_str)
         return self._conn
 
     def close(self):
+        """Libera la conexión al archivo."""
         if self._conn:
             self._conn.close()
             self._conn = None
 
     @property
     def conn(self):
+        """Abre la conexión bajo demanda y devuelve la conexión activa."""
         if self._conn is None:
             self.connect()
         return self._conn
 
     def test_connection(self) -> bool:
+        """Comprueba que el respaldo se pueda abrir con el controlador instalado."""
         try:
             self.connect()
             self.close()
@@ -126,6 +133,7 @@ class AccessReader:
             cursor.close()
 
     def codigos_adquisicion_repetidos(self):
+        """Detecta códigos de adquisición repetidos después de quitar espacios externos."""
         # Access Trim no elimina todos los espacios que sí se quitan al guardar.
         vistos, repetidos = set(), set()
         with closing(self.conn.cursor()) as cursor:
@@ -169,6 +177,7 @@ class AccessReader:
         return resultado
 
     def leer_todos_ejemplares(self) -> List[Dict]:
+        """Recupera todos los ejemplares para las consultas que necesitan el inventario completo."""
         cursor = self.conn.cursor()
         cursor.execute("""
             SELECT Ficha_No, NumAdqui, FechaIngreso, Biblioteca,
@@ -179,11 +188,13 @@ class AccessReader:
         return [dict(zip(columnas, fila)) for fila in cursor.fetchall()]
 
     def contar_fichas(self) -> int:
+        """Cuenta las fichas bibliográficas del respaldo."""
         with closing(self.conn.cursor()) as cursor:
             cursor.execute("SELECT COUNT(*) FROM FICHAS")
             return cursor.fetchone()[0]
 
     def contar_ejemplares(self) -> int:
+        """Cuenta los ejemplares del respaldo."""
         with closing(self.conn.cursor()) as cursor:
             cursor.execute("SELECT COUNT(*) FROM EJEMPLARES")
             return cursor.fetchone()[0]

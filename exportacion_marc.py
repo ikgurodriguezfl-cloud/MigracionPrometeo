@@ -45,6 +45,7 @@ def _bloques_exportacion(lote, resultados, reporte):
 
 
 def _texto_csv(valor):
+    """Prepara el texto para que el CSV se pueda abrir sin interpretar fórmulas."""
     if isinstance(valor, str) and valor.lstrip().startswith(('=', '+', '-', '@')):
         return "'" + valor
     return valor
@@ -119,5 +120,6 @@ def exportar_lote(ruta, lote, writer, perfil=None, *, resultados=None):
                         destino.write(bloque.encode('utf-8'))
         with temporal.open('r+b') as archivo:
             os.fsync(archivo.fileno())
+        # Publica el archivo solo después de completar la validación y la escritura.
         os.replace(temporal, ruta)
     return exportadas, advertidas, excluidas + lote.errores

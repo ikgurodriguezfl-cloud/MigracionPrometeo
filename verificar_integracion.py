@@ -21,6 +21,7 @@ from mysql_writer import MySQLWriter
 
 
 def crear_access(ruta):
+    """Crea un respaldo ficticio con una ficha y dos ejemplares."""
     driver = 'Microsoft Access Driver (*.mdb, *.accdb)'
     atributos = ctypes.create_unicode_buffer(f'CREATE_DB={ruta} General\0')
     if not ctypes.windll.ODBCCP32.SQLConfigDataSourceW(None, 1, driver, atributos):
@@ -47,6 +48,7 @@ def crear_access(ruta):
 
 
 def probar(ruta, config):
+    """Verifica conversión, reversión, reproceso, exportación y conciliación de prueba."""
     verificar = TestCase()
     lector = AccessReader(str(ruta / 'demo.mdb'))
     escritor = MySQLWriter(config)
@@ -121,6 +123,7 @@ def probar(ruta, config):
 
 @contextmanager
 def mysql_temporal(*, buffer_mb=32):
+    """Inicia un servidor MySQL aislado y lo detiene al terminar."""
     pyodbc.pooling = False
     servidor = Path('C:/Program Files/MySQL/MySQL Server 8.0/bin/mysqld.exe')
     with tempfile.TemporaryDirectory(prefix='nexomarc-') as temporal:
@@ -165,6 +168,7 @@ def mysql_temporal(*, buffer_mb=32):
 
 
 def main():
+    """Ejecuta la prueba integrada con Access y MySQL temporales."""
     with mysql_temporal() as (ruta, config):
         crear_access(ruta / 'demo.mdb')
         probar(ruta, config)

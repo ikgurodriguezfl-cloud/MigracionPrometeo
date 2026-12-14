@@ -31,6 +31,7 @@ _ISBN_ANTERIOR = 'Al migrar, la ficha todavía no tenía ISBN.'
 
 
 def _aviso(campo, detalle):
+    """Traduce el diagnóstico técnico a un mensaje de revisión."""
     etiqueta, _, sub = campo.partition('$')
     if etiqueta in ('260', '264', '260/264'):
         return _PUBLICACION.get(sub, detalle)
@@ -43,6 +44,7 @@ def _aviso(campo, detalle):
 
 
 def mensaje_actual(incidencia):
+    """Presenta una incidencia vigente y conserva el detalle de los errores."""
     if incidencia.gravedad == ERROR:
         return incidencia.texto()
     campo = incidencia.campo + ('$' + incidencia.subcampo if incidencia.subcampo else '')
@@ -52,6 +54,7 @@ def mensaje_actual(incidencia):
 
 
 def observacion_guardada(original):
+    """Interpreta un diagnóstico del historial y omite los avisos retirados."""
     campo, _, texto = original.partition(': ')
     if texto.startswith('Advertencia · '):
         detalle = texto.split(' · ', 2)[-1]
@@ -83,6 +86,7 @@ def observacion_guardada(original):
 
 
 def _numeros(numeros):
+    """Agrupa números consecutivos de ejemplares para abreviar el texto."""
     tramos = []
     for _, grupo in groupby(enumerate(sorted(set(numeros))), key=lambda par: par[1] - par[0]):
         valores = [n for _, n in grupo]
@@ -91,6 +95,8 @@ def _numeros(numeros):
 
 
 def texto_revision(incidencias, originales):
+    """Agrupa incidencias vigentes y muestra el historial cuando aporta contexto."""
+    # Una ficha válida muestra solo su resultado vigente.
     if not incidencias:
         return 'Ficha válida para exportación.', 0
 

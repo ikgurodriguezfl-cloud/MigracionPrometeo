@@ -17,12 +17,14 @@ class AuthenticationService:
     ADMIN_USERNAME = 'admin'
 
     def __init__(self, database_path: str):
+        """Abre el almacén local de usuarios y prepara las sesiones en memoria."""
         self.database_path = Path(database_path)
         self._active_sessions = {}
         self._initialize_database()
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
+        """Delimita una transacción SQLite y cierra la conexión al terminar."""
         connection = sqlite3.connect(self.database_path)
         connection.row_factory = sqlite3.Row
         connection.execute('PRAGMA foreign_keys = ON')
@@ -36,6 +38,7 @@ class AuthenticationService:
             connection.close()
 
     def _initialize_database(self):
+        """Crea las tablas locales y adapta instalaciones anteriores."""
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as connection:
             connection.execute('BEGIN IMMEDIATE')
@@ -67,12 +70,14 @@ class AuthenticationService:
 
     @staticmethod
     def _numero(numero):
+        """Normaliza y valida el número visible de la colección."""
         numero = str(numero).strip()
         if not numero.isascii() or not numero.isdecimal():
             raise AvisoUsuario('Escribe el número de colección usando solo dígitos.')
         return numero.lstrip('0') or '0'
 
     def guardar_coleccion(self, token, numero, coleccion_id=None):
+        """Crea o cambia el número de una colección con permiso de administración."""
         self.require_admin(token)
         numero = self._numero(numero)
         try:
@@ -87,11 +92,13 @@ class AuthenticationService:
         return coleccion_id
 
     def listar_colecciones(self, token):
+        """Devuelve el catálogo de colecciones para administración."""
         self.require_admin(token)
         with self._connect() as db:
             return [dict(row) for row in db.execute('SELECT id, numero FROM colecciones ORDER BY length(numero), numero')]
 
     def colecciones_disponibles_conexion(self, token):
+        """Filtra las colecciones que la sesión puede seleccionar."""
         usuario = self.get_username(token)
         with self._connect() as db:
             return [dict(row) for row in db.execute(
@@ -100,6 +107,7 @@ class AuthenticationService:
                 'ORDER BY length(c.numero), c.numero', (usuario, self.is_admin(token)))]
 
     def usuarios_colecciones(self, token):
+        """Lista los usuarios con el número de su colección asignada."""
         self.require_admin(token)
         with self._connect() as db:
             return [dict(row) for row in db.execute(
@@ -107,6 +115,7 @@ class AuthenticationService:
                 'ORDER BY u.username COLLATE NOCASE')]
 
     def asignar_coleccion(self, token, usuario, coleccion_id):
+        """Actualiza la colección asignada a una cuenta."""
         self.require_admin(token)
         with self._connect() as db:
             if not db.execute('SELECT 1 FROM colecciones WHERE id=?', (coleccion_id,)).fetchone():
@@ -127,6 +136,7 @@ class AuthenticationService:
             yield self._resolver_coleccion(db, token, None, numero)
 
     def _resolver_coleccion(self, db, token, guardada, numero):
+        """Da prioridad a la colección asignada y limita la selección libre al administrador."""
         usuario = self.get_username(token)
         asignada = db.execute('SELECT c.id, c.numero FROM users u JOIN colecciones c ON c.id=u.coleccion_id '
                               'WHERE u.username=?', (usuario,)).fetchone()
@@ -149,6 +159,7 @@ class AuthenticationService:
         return dict(fila)
 
     def create_user(self, username: str, password: str, role: str = 'Ejecucion', *, coleccion_id=None):
+        """Valida el perfil y guarda una cuenta con su contraseña como hash bcrypt."""
         username = username.strip()
         # Se amplía la validación para aceptar los perfiles definidos en la matriz
         if not username or not password or role not in ('Ejecucion', 'Revision', 'Aprobacion', 'Administracion', 'admin', 'user'):
@@ -175,6 +186,7 @@ class AuthenticationService:
         }.get(rol_actual, rol_actual)
 
     def get_username(self, token: str) -> str:
+        """Identifica al titular de la sesión autenticada."""
         self.require_authenticated(token)
         return self._active_sessions[token]['username']
 
@@ -197,6 +209,7 @@ class AuthenticationService:
             )
 
     def authenticate(self, username: str, password: str) -> Optional[str]:
+        """Comprueba las credenciales y emite un token de sesión si son válidas."""
         with self._connect() as connection:
             row = connection.execute(
                 'SELECT password_hash, role FROM users WHERE username = ?',
@@ -220,27 +233,33 @@ class AuthenticationService:
         return token
 
     def is_authenticated(self, token: str) -> bool:
+        """Comprueba si el token sigue asociado a una sesión activa."""
         return bool(token and token in self._active_sessions)
 
     def require_authenticated(self, token: str):
+        """Rechaza operaciones sin un token de sesión activo."""
         if not self.is_authenticated(token):
             raise PermissionError('La sesion no es valida o ha sido cerrada.')
 
     def is_admin(self, token: str) -> bool:
+        """Comprueba si la sesión corresponde a Administración."""
         return bool(
             token
             and self._active_sessions.get(token, {}).get('role') in ('admin', 'Administracion')
         )
 
     def require_admin(self, token: str):
+        """Restringe la operación al perfil de Administración."""
         self.require_authenticated(token)
         if not self.is_admin(token):
             raise PermissionError('Solo el administrador puede crear usuarios.')
 
     def logout(self, token: str):
+        """Retira el token de la lista de sesiones activas."""
         self._active_sessions.pop(token, None)
 
     def has_users(self) -> bool:
+        """Indica si el almacén local ya contiene cuentas."""
         with self._connect() as connection:
             row = connection.execute('SELECT 1 FROM users LIMIT 1').fetchone()
         return row is not None
