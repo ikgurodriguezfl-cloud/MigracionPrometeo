@@ -6,6 +6,7 @@ from auth import AuthenticationService
 
 
 def main():
+    """Solicita y confirma la contraseña de la cuenta inicial de Administración."""
     database_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'auth.db')
     service = AuthenticationService(database_path)
     password = getpass.getpass('Contrasena admin compartida: ')

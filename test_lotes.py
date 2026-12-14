@@ -13,7 +13,7 @@ from pymarc import Field, Record, Subfield
 from panel_lotes import (
     campos_desde_marcxml, campos_desde_iso2709, campos_para_revision,
     datos_grafico, ejemplares_desde_registro_marc, filtrar_lotes,
-    record_para_edicion, resumir_lotes,
+    record_para_edicion, resumir_lotes, escribir_reporte_lote,
 )
 
 
@@ -89,9 +89,80 @@ class LotesTests(unittest.TestCase):
         primero = self.historial.recibir('Poesía y niñez.mdb', 100)
         segundo = self.historial.recibir('Poesía y niñez.mdb', 120)
         self.assertEqual(primero.id, segundo.id)
+        siguiente = self.historial.recibir('otra_copia.mdb', 1)
+        self.assertEqual(primero.id, 'L-' + primero.creado_en[:10] + '-001')
+        self.assertEqual(siguiente.id, 'L-' + siguiente.creado_en[:10] + '-002')
         recargado = HistorialLotes(self.ruta).obtener(primero.id)
         self.assertEqual(recargado.total_recibidos, 120)
         self.assertIn('Poesía', recargado.fuente)
+
+    def test_informe_html_institucional_incluye_logos_trazabilidad_y_conteos(self):
+        lote = self.historial.recibir('copia.mdb', 1)
+        fila = dict(id=17, referencia='Ficha 17', titulo='<Título seguro>',
+                    estado='Convertida', motivos=[])
+        lote = self.historial.actualizar(
+            lote.id, estado='concluido', etapa='finalizado', correctos=1,
+            fichas_correctas=[17], resultados=[fila], usuario='operadora',
+            destino={'host': 'catalogo.local', 'port': 3306, 'database': 'koha'},
+            iniciado_en=lote.creado_en, evento='Migración completada.',
+        )
+        lote = self.historial.actualizar(
+            lote.id,
+            revision_confirmada_en='2025-01-02T03:04:05+00:00',
+            revision_confirmada_por='revisora',
+        )
+        ruta = Path(self.temporal.name) / 'informe.html'
+
+        escribir_reporte_lote(ruta, lote)
+
+        contenido = ruta.read_text(encoding='utf-8')
+        self.assertIn('data:image/png;base64,', contenido)
+        self.assertIn('Gobierno de Nayarit', contenido)
+        self.assertIn('Biblioteca Pública Central Estatal Solón Argüello', contenido)
+        self.assertIn('Emblema institucional de Nayarit', contenido)
+        self.assertIn('operadora', contenido)
+        self.assertIn('revisora', contenido)
+        self.assertIn('Fecha de confirmación de revisión', contenido)
+        self.assertIn('Migración completada.', contenido)
+        self.assertIn('catalogo.local:3306 / koha', contenido)
+        self.assertIn('Registros recibidos', contenido)
+        self.assertIn('Registros en alcance', contenido)
+        self.assertIn('Tratamiento de fichas existentes', contenido)
+        self.assertIn('1. Identificación del proceso', contenido)
+        self.assertIn('2. Resumen de resultados', contenido)
+        self.assertEqual(contenido.count('Resumen de resultados'), 1)
+        self.assertIn('color: #000000', contenido)
+        self.assertIn('font: 10.5pt Calibri', contenido)
+        self.assertIn('&lt;Título seguro&gt;', contenido)
+
+    def test_descarga_requiere_revision_confirmada_y_guarda_quien_la_hizo(self):
+        lote = self.historial.recibir('copia.mdb', 1)
+        lote = self.historial.actualizar(
+            lote.id, estado='concluido', etapa='finalizado',
+            correctos=1, fichas_correctas=[17],
+        )
+        politica = acciones_lote(lote, destino_coincide=True)
+        self.assertTrue(politica['confirmar_revision'])
+        self.assertFalse(politica['exportar'])
+
+        confirmado = self.historial.actualizar(
+            lote.id,
+            revision_confirmada_en='2025-01-02T03:04:05+00:00',
+            revision_confirmada_por='revisora',
+            evento='Revisión confirmada por revisora.',
+        )
+        self.assertFalse(acciones_lote(confirmado, destino_coincide=True)['confirmar_revision'])
+        self.assertTrue(acciones_lote(confirmado, destino_coincide=True)['exportar'])
+        self.assertTrue(acciones_lote(confirmado)['resumen'])
+        persistido = HistorialLotes(self.ruta).obtener(lote.id)
+        self.assertEqual(persistido.revision_confirmada_por, 'revisora')
+        self.assertEqual(persistido.revision_confirmada_en, '2025-01-02T03:04:05+00:00')
+
+        actualizado = self.historial.actualizar(
+            lote.id, destino={'host': 'otro', 'port': 3306, 'database': 'koha'},
+        )
+        self.assertIsNone(actualizado.revision_confirmada_en)
+        self.assertIsNone(actualizado.revision_confirmada_por)
 
     def test_reprocesamiento_crea_un_intento_vinculado_sin_tocar_el_lote_origen(self):
         origen = self.historial.recibir('copia.mdb', 3)
@@ -106,8 +177,14 @@ class LotesTests(unittest.TestCase):
         self.assertEqual(intento.lote_origen, origen.id)
         self.assertEqual(intento.total_objetivo, origen.total_objetivo)
         self.assertEqual(self.historial.obtener(origen.id).correctos, 3)
-        self.assertTrue(acciones_lote(origen)['reprocesar'])
+        self.assertFalse(acciones_lote(origen)['reprocesar'])
         self.assertFalse(acciones_lote(intento)['reprocesar'])
+        incompleto = self.historial.recibir('incompleto.mdb', 2)
+        incompleto = self.historial.actualizar(
+            incompleto.id, estado='con_incidencias', etapa='revision',
+            correctos=1, errores=1, fichas_correctas=[4],
+        )
+        self.assertTrue(acciones_lote(incompleto)['reprocesar'])
         recargado = HistorialLotes(self.ruta).obtener(intento.id)
         self.assertEqual(recargado.lote_origen, origen.id)
 
@@ -176,12 +253,13 @@ class LotesTests(unittest.TestCase):
             acciones = acciones_lote(lote, fuente_validada=True, destino_coincide=True)
             self.assertEqual(
                 acciones['reprocesar'],
-                lote.estado in ('concluido', 'con_incidencias', 'detenido'),
+                lote.estado in ('concluido', 'con_incidencias', 'detenido')
+                and bool(lote.pendientes or lote.errores or lote.bloqueos_marc),
             )
             self.assertEqual(acciones['iniciar'], lote.estado == 'en_espera')
-            self.assertEqual(acciones['exportar'], lote.estado == 'concluido')
+            self.assertFalse(acciones['exportar'])
             self.assertEqual(acciones['revision'], bool(lote.correctos))
-            self.assertEqual(acciones['resumen'], lote.estado in ('concluido', 'con_incidencias'))
+            self.assertFalse(acciones['resumen'])
             for bloqueos in ({'ocupado': True}, {'demostracion': True}):
                 acciones = acciones_lote(lote, fuente_validada=True, destino_coincide=True, **bloqueos)
                 self.assertFalse(acciones['iniciar']); self.assertFalse(acciones['exportar'])
@@ -297,7 +375,7 @@ class LotesTests(unittest.TestCase):
         self.assertEqual(campos[2]['indicadores'], '10')
         self.assertEqual(campos[2]['contenido'], '$a Título')
         self.assertEqual(campos_recuperados, campos)
-        self.assertIn('ISO2709', aviso)
+        self.assertIn('copia de respaldo', aviso)
         with self.assertRaisesRegex(ValueError, 'MARC ISO2709'):
             campos_desde_iso2709(b'invalid')
 
@@ -313,7 +391,7 @@ class LotesTests(unittest.TestCase):
         })
 
         self.assertEqual(campos[1]['contenido'], '123')
-        self.assertIn('ISO2709', aviso)
+        self.assertIn('copia de respaldo', aviso)
         with self.assertRaisesRegex(ValueError, 'ISO2709'):
             campos_para_revision({
                 'marca_marcxml': None,
@@ -365,8 +443,8 @@ class LotesTests(unittest.TestCase):
 
         self.assertEqual(registros[0]['ejemplares'], [])
         self.assertEqual(registros[1]['ejemplares'][0]['num_adqui'], 'BAR-15')
-        self.assertEqual(cursor.execute.call_args_list[0].args[1], (12, 15))
-        self.assertEqual(cursor.execute.call_args_list[1].args[1], (12, 15))
+        self.assertEqual(cursor.execute.call_args_list[0].args[1], ('', 12, 15))
+        self.assertEqual(cursor.execute.call_args_list[1].args[1], ('', 12, 15))
         self.assertIn(
             'JOIN registros_marc r ON r.id = e.id_registro_marc',
             cursor.execute.call_args_list[1].args[0],
@@ -440,7 +518,7 @@ class LotesTests(unittest.TestCase):
             'marca_iso2709': b'invalido',
         })
         self.assertEqual(recuperado['001'].data, '123')
-        self.assertIn('ISO2709', aviso)
+        self.assertIn('Los campos se recuperaron de otra copia', aviso)
 
         nuevo, aviso = record_para_edicion({
             'marca_marcxml': '<xml roto',
@@ -456,8 +534,8 @@ class LotesTests(unittest.TestCase):
         writer._conn = MagicMock()
         writer.conn.cursor.return_value.__enter__.return_value = cursor
 
-        with self.assertRaisesRegex(ValueError, 'no puede aprobarla ni rechazarla'):
-            writer.resolver_correccion(7, 'LOTE-1', 'revisor', True)
+        with self.assertRaisesRegex(ValueError, 'Solo el administrador'):
+            writer.resolver_correccion(7, 'LOTE-1', 'revisor', True, perfil_actual='Aprobacion')
 
         writer.conn.rollback.assert_called_once()
         writer.conn.commit.assert_not_called()
@@ -491,6 +569,28 @@ class LotesTests(unittest.TestCase):
         self.assertEqual(agregados, 1)
         self.assertEqual(sin_mapeo, [])
         insertar.assert_called_once_with(42, 7, faltante, 'OTR', 'QA76')
+
+    def test_actualizar_registro_marc_conserva_ejemplares_ya_guardados(self):
+        cursor = MagicMock()
+        cursor.fetchone.return_value = {'id': 42, 'estado': 'NUEVO'}
+        writer = MySQLWriter({})
+        writer._conn = MagicMock()
+        writer.conn.cursor.return_value.__enter__.return_value = cursor
+
+        resultado = writer.actualizar_registro_marc(
+            7, '7', '<record/>', b'MARC',
+        )
+
+        self.assertEqual(resultado, 42)
+        consultas = [llamada.args[0] for llamada in cursor.execute.call_args_list]
+        self.assertIn(
+            'SELECT id, estado FROM registros_marc WHERE id_ficha_acceso = %s AND coleccion_id = %s FOR UPDATE',
+            consultas,
+        )
+        self.assertTrue(any('UPDATE registros_marc SET id_control' in consulta for consulta in consultas))
+        self.assertTrue(any('DELETE FROM borradores_revision_marc' in consulta for consulta in consultas))
+        self.assertFalse(any('DELETE FROM ejemplares_marc' in consulta for consulta in consultas))
+        writer.conn.commit.assert_called_once()
 
     def test_observacion_se_valida_y_se_guarda_con_evento_de_auditoria(self):
         cursor = MagicMock()
@@ -569,7 +669,7 @@ class LotesTests(unittest.TestCase):
         writer._conn = MagicMock()
         writer.conn.cursor.return_value.__enter__.return_value = cursor
 
-        resultado = writer.resolver_correccion(7, 'LOTE-1', 'aprobador', True)
+        resultado = writer.resolver_correccion(7, 'LOTE-1', 'aprobador', True, perfil_actual='Aprobacion')
 
         self.assertEqual(resultado, 'APROBADA')
         writer.conn.commit.assert_called_once()
@@ -587,7 +687,7 @@ class LotesTests(unittest.TestCase):
         lote = self.historial.recibir('copia.mdb', 10)
         lote = self.historial.actualizar(lote.id, estado='concluido', etapa='finalizado', omitidos=10)
         self.assertFalse(acciones_lote(lote, destino_coincide=True)['exportar'])
-        self.assertTrue(acciones_lote(lote)['resumen'])
+        self.assertFalse(acciones_lote(lote)['resumen'])
 
     def test_lote_detenido_conserva_avance_y_no_permita_exportar(self):
         lote = self.historial.recibir('copia.mdb', 10)
@@ -595,7 +695,7 @@ class LotesTests(unittest.TestCase):
             correctos=2, omitidos=1, fichas_correctas=[1, 2], evento='Detenido por el usuario.')
         self.assertEqual((lote.procesados, lote.pendientes, lote.progreso), (3, 7, 30))
         politica = acciones_lote(lote, fuente_validada=True, destino_coincide=True)
-        self.assertTrue(politica['resumen'])
+        self.assertFalse(politica['resumen'])
         self.assertFalse(politica['iniciar'])
         self.assertFalse(politica['exportar'])
         recuperado = HistorialLotes(self.ruta).obtener(lote.id)

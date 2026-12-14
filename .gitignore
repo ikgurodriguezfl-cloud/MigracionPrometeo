@@ -1,2 +1,8 @@
 __pycache__/
 auth.db
+auth.db-*
+config.json
+.venv/
+*.mdb
+*.accdb
+ensayo_local/

@@ -11,32 +11,28 @@ from gui_app import MigracionApp
 
 
 def main():
+    """Prepara la autenticación e inicia el ciclo de eventos de Tkinter."""
     root = tk.Tk()
     auth_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'auth.db')
     auth_service = AuthenticationService(auth_path)
     admin_password = os.environ.get('PROMETEO_ADMIN_PASSWORD')
-    if admin_password:
+    if admin_password and not auth_service.has_users():
         auth_service.ensure_admin(admin_password)
 
     def mostrar_login():
-        # Ningún refresco de la sesión anterior debe alterar la pantalla de acceso.
-        root.unbind_all('<Map>')
+        """Reconstruye la pantalla de entrada al iniciar o cerrar una sesión."""
         # Limpiar todos los widgets de la ventana actual
         for widget in root.winfo_children():
             widget.destroy()
 
         root.title('NexoMARC | Inicio de sesión')
-        try:
-            LoginScreen(root, auth_service=auth_service, on_login_success=ir_a_principal)
-        except TypeError as error:
-            if 'auth_service' not in str(error):
-                raise
-            LoginScreen(root, on_login_success=ir_a_principal)
+        LoginScreen(root, auth_service=auth_service, on_login_success=ir_a_principal)
 
-    def ir_a_principal(session_token=None):
+    def ir_a_principal(session_token):
+        """Abre el panel principal después de verificar el token de sesión."""
+        auth_service.require_authenticated(session_token)
         # El atajo del login no debe reiniciar la aplicación al usar el panel.
         root.unbind('<Return>')
-        root.unbind_all('<Map>')
         # Limpiar todos los widgets de la ventana actual
         for widget in root.winfo_children():
             widget.destroy()
@@ -45,17 +41,12 @@ def main():
         root.title('NexoMARC | Migración Access a MARC21 (Koha)')
 
         # Cargar la aplicacion principal
-        try:
-            app = MigracionApp(
-                root,
-                auth_service=auth_service,
-                session_token=session_token,
-                on_logout=mostrar_login,
-            )
-        except TypeError as error:
-            if 'auth_service' not in str(error):
-                raise
-            app = MigracionApp(root)
+        app = MigracionApp(
+            root,
+            auth_service=auth_service,
+            session_token=session_token,
+            on_logout=mostrar_login,
+        )
         root.protocol('WM_DELETE_WINDOW', app.cerrar)
 
     # Mostrar pantalla de inicio de sesion

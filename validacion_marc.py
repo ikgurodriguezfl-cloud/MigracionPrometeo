@@ -26,14 +26,18 @@ AVISO = 'Advertencia'
 
 @dataclass(frozen=True)
 class Incidencia:
+    """Representa un hallazgo de validación con su ubicación y gravedad."""
+
     gravedad: str
     campo: str
     detalle: str
     subcampo: str = ''
     ocurrencia: int = 0
     regla: str = 'MARC21'
+    codigo: str = ''
 
     def texto(self):
+        """Presenta el diagnóstico técnico con su campo y regla de origen."""
         lugar = self.campo + ('$' + self.subcampo if self.subcampo else '')
         if self.ocurrencia:
             lugar += f' ({self.ocurrencia})'
@@ -41,13 +45,17 @@ class Incidencia:
 
 
 def estado_ficha(incidencias):
+    """Calcula el estado a partir de la gravedad de las incidencias vigentes."""
     if any(i.gravedad == ERROR for i in incidencias):
         return 'Con errores'
     return 'Con advertencias' if incidencias else 'Válida'
 
 
 class FrameworkKoha(dict):
+    """Organiza las reglas de Koha y sus campos y subcampos obligatorios."""
+
     def __init__(self, reglas):
+        """Indexa las reglas del framework para consultarlas durante la validación."""
         super().__init__(reglas)
         self.campos_obligatorios = set()
         self.subcampos_obligatorios = {}
@@ -61,6 +69,7 @@ class FrameworkKoha(dict):
 
 
 def cargar_framework(ruta):
+    """Carga las reglas opcionales de Koha desde un CSV."""
     if not ruta:
         return {}
     ruta = Path(ruta)
@@ -105,10 +114,12 @@ def _leer_framework(ruta, fecha, tamano):
 
 
 def regla_campo(tag):
+    """Busca la definición del campo en el catálogo MARC21 y en las reglas locales."""
     return CATALOGO['campos'].get(tag) or LOCALES.get(tag)
 
 
 def es_repetible(tag, perfil=None):
+    """Combina las reglas MARC21 y de Koha sobre campos repetidos."""
     perfil = perfil or {}
     regla = regla_campo(tag)
     local = perfil.get((tag, ''))
@@ -119,6 +130,7 @@ def es_repetible(tag, perfil=None):
 
 
 def _material(leader):
+    """Identifica las reglas de datos fijos aplicables según la cabecera MARC."""
     tipo = leader[6]
     if tipo in 'at':
         return 'CONTINUING RESOURCES' if tipo == 'a' and leader[7] in 'bis' else 'BOOKS'
@@ -143,7 +155,15 @@ def normalizar_posiciones_libro(campos):
     return cambios
 
 
+def fuente_catalogacion_008(codigo):
+    """008/39 de Access: conserva el código conocido o usa el relleno MARC."""
+    minuscula = codigo.lower()
+    permitidos = CATALOGO['posiciones_008']['ALL MATERIALS']['39-39']
+    return minuscula if len(minuscula) == 1 and minuscula in permitidos else '|'
+
+
 def _revisar_008(valor, leader, problemas):
+    """Comprueba la longitud, la fecha y los códigos del campo de datos fijos."""
     def error(pos, texto):
         problemas.append(Incidencia(ERROR, '008', f'{pos} · {texto}'))
     if len(valor) != 40:
@@ -175,6 +195,7 @@ def _revisar_008(valor, leader, problemas):
 
 
 def isbn_valido(valor):
+    """Comprueba el formato y el dígito verificador de un ISBN."""
     numero = re.sub(r'[\s-]', '', valor.split('(', 1)[0]).upper()
     if re.fullmatch(r'\d{9}[\dX]', numero):
         return sum((10 - i) * (10 if c == 'X' else int(c))
@@ -185,6 +206,7 @@ def isbn_valido(valor):
     return False
 
 def validar_ficha(record, perfil=None):
+    """Reúne errores bloqueantes y avisos de calidad del registro bibliográfico."""
     perfil = perfil or {}
     issues = []
     leader = str(record.leader)
@@ -206,8 +228,8 @@ def validar_ficha(record, perfil=None):
         vistos[tag] += 1
         n = vistos[tag]
 
-        def add(texto, sub='', gravedad=ERROR, regla='MARC21'):
-            issues.append(Incidencia(gravedad, tag, texto, sub, n, regla))
+        def add(texto, sub='', gravedad=ERROR, regla='MARC21', codigo=''):
+            issues.append(Incidencia(gravedad, tag, texto, sub, n, regla, codigo))
 
         try:
             longitud = len(field.as_marc(encoding='utf-8'))
@@ -249,7 +271,10 @@ def validar_ficha(record, perfil=None):
         for i, indicador in enumerate(field.indicators[:2]):
             permitidos = norma['indicadores'][i] if norma else ''
             if not re.fullmatch('[0-9a-z ]', indicador or '') or (permitidos and indicador not in permitidos):
-                if tag == '082' and i == 0:
+                if tag == '082' and i == 0 and indicador == ' ':
+                    add('La edición de Dewey no está indicada. Puedes continuar sin confirmarla.',
+                        gravedad=AVISO, regla='Calidad')
+                elif tag == '082' and i == 0:
                     add('Indicador 1 de Dewey. Confirma la edición: 0 completa, 1 abreviada o 7 otra edición con $2.')
                 else:
                     add(f'Indicador {i + 1} inválido: {indicador!r}.')
@@ -284,12 +309,12 @@ def validar_ficha(record, perfil=None):
         if tag == '020':
             for isbn in field.get_subfields('a'):
                 if not isbn_valido(isbn):
-                    add('Verifica el ISBN y su dígito de control.', 'a', AVISO, 'Calidad')
+                    add('Verifica el ISBN y su dígito de control.', 'a', AVISO, 'Calidad', 'isbn:' + isbn)
 
     if bytes_registro > 99999:
         issues.append(Incidencia(ERROR, 'LDR', 'La longitud del registro supera los 99 999 bytes que admite ISO2709.'))
-    def aviso(tag, texto, sub=''):
-        issues.append(Incidencia(AVISO, tag, texto, sub, regla='Calidad'))
+    def aviso(tag, texto, sub='', codigo=''):
+        issues.append(Incidencia(AVISO, tag, texto, sub, regla='Calidad', codigo=codigo))
     principales = record.get_fields('100', '110', '111', '130')
     if len({f.tag for f in principales}) > 1:
         issues.append(Incidencia(ERROR, principales[-1].tag, 'Sólo se admite una entrada principal 1XX.'))
@@ -315,11 +340,11 @@ def validar_ficha(record, perfil=None):
     fijo = record.get('008')
     if fijo and len(fijo.data or '') == 40:
         valor = fijo.data
-        if '|' in valor[18:35]:
-            aviso('008', 'Hay posiciones de material sin codificar (|). Consulta el origen conservado cuando esté disponible.')
+        if '|' in valor[18:35] and len(leader) == 24 and _material(leader) != 'BOOKS':
+            aviso('008', 'Hay posiciones de material sin codificar (|). Consulta el origen conservado cuando esté disponible.', codigo='008-material')
         idiomas = [v for f in record.get_fields('041') for v in f.get_subfields('a')]
         if idiomas and valor[35:38] not in ('und', 'mul', '|||', '   ') and valor[35:38] != idiomas[0][:3]:
-            aviso('041', 'El primer idioma difiere de 008/35–37.', 'a')
+            aviso('041', 'El primer idioma difiere de 008/35–37.', 'a', '041-idioma')
         fechas = [v for f in publicaciones for v in f.get_subfields('c')]
         if fechas and valor[6] == 's' and valor[7:11].isdigit() and not any(valor[7:11] in v for v in fechas):
             aviso('008', 'El año en 07–10 difiere de la fecha de publicación.')
@@ -361,6 +386,7 @@ def _leer_iso(datos):
 
 
 def _leer_xml(xml):
+    """Lee y comprueba la representación MARCXML."""
     q = '{' + NAMESPACE + '}'
     root = ET.fromstring(xml)
     if root.tag == q + 'collection' and len(root) == 1:
@@ -389,6 +415,7 @@ def _leer_xml(xml):
 
 
 def inspeccionar_copias(xml, iso, perfil=None, duplicado=False):
+    """Compara las dos representaciones MARC y valida el contenido recuperado."""
     issues = []
     copias = []
     for campo, leer, valor in [('MARCXML', _leer_xml, xml), ('ISO2709', _leer_iso, iso)]:
