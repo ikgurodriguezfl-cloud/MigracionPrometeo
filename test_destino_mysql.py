@@ -44,6 +44,42 @@ class DestinoTests(unittest.TestCase):
         self.addCleanup(app.cerrar)
         return app
 
+    def test_cantidad_de_fichas_respeta_el_total_del_archivo(self):
+        validar = MigracionApp._validar_cantidad_fichas
+        for cantidad in (0, 1, 999, 1000):
+            self.assertEqual(validar(str(cantidad), 1000), cantidad)
+        for valor in ('-1', '1.5', '', 'abc', '1001', '9' * 5000):
+            with self.subTest(valor=valor[:10]), self.assertRaises(ValueError):
+                validar(valor, 1000)
+        with self.assertRaisesRegex(ValueError, 'una sola ficha'):
+            validar(2, 1)
+        with self.assertRaisesRegex(ValueError, 'no contiene fichas'):
+            validar(0, 0)
+
+    def test_exceso_de_fichas_se_detiene_antes_de_confirmar_y_de_crear_lote(self):
+        app = self.app('Administracion')
+        path = self.ruta.with_name('prueba.mdb')
+        path.write_bytes(b'prueba')
+        app.var_access_path.set(str(path))
+        firma = app._firma_access(str(path))
+        app._validacion_access = firma
+        app._total_access = 1000
+        app._mysql_validado = True
+        app.var_limite.set('1001')
+        with patch('gui_app.messagebox.showerror') as error, patch('gui_app.messagebox.askyesno') as confirmar:
+            app._iniciar_migracion()
+            confirmar.assert_not_called()
+            self.assertIn('1,000 fichas', error.call_args.args[1])
+        with patch.object(app, '_leer_origen_validado', return_value=(firma, 999)), \
+                patch.object(self.historial, 'recibir') as recibir, \
+                patch.object(app, '_publicar_ui') as publicar, \
+                patch.object(app, '_ejecutar_migracion') as ejecutar:
+            app._preparar_y_ejecutar(str(path), self.conexion, 1000, True, {}, {}, None,
+                                     'usuario', self.destino, 'huella', self.coleccion)
+            self.assertIn('999 fichas', str(publicar.call_args.args[1]))
+            recibir.assert_not_called()
+            ejecutar.assert_not_called()
+
     def test_ejecucion_elige_access_y_comprueba_solo_el_destino_guardado(self):
         app = self.app('Ejecucion')
         app.var_access_path.set('otro.mdb')

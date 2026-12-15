@@ -148,6 +148,7 @@ class MigracionApp:
         self._lote_resultado_id = None
         self._lote_reprocesar_id = None
         self._validacion_access = None
+        self._total_access = None
         self._eventos_ui = Queue()
         self._registro_log = []
         self._cerrando = False
@@ -1923,6 +1924,7 @@ class MigracionApp:
             self.entry_port.set(str(lote.destino['port']))
             self.entry_db.set(lote.destino['database'])
         self._validacion_access = None
+        self._total_access = None
         self._mysql_validado = False
         self._configuracion_confirmada = False
         self._actualizar_info_access()
@@ -2333,6 +2335,7 @@ class MigracionApp:
         """Actualiza la información visible del archivo origen seleccionado."""
         path = self.var_access_path.get().strip()
         self._validacion_access = None
+        self._total_access = None
         self._actualizar_panel()
         if not path:
             self.lbl_info_access.config(
@@ -2491,6 +2494,7 @@ class MigracionApp:
             messagebox.showerror('No se pudo revisar el archivo', mensaje_error(error, 'Comprueba que el archivo esté disponible y que sea una copia válida del catálogo. Si continúa el problema, pide ayuda al administrador.'))
             return
         self._validacion_access = firma
+        self._total_access = total
         self._lote_actual_id = identificador
         self.panel_lotes.seleccionar_real(identificador)
         self._establecer_estado_conexion(
@@ -2618,6 +2622,27 @@ class MigracionApp:
             self.log('[OK] Conexión comprobada.')
         self._actualizar_panel()
 
+    @staticmethod
+    def _validar_cantidad_fichas(valor, total):
+        """El cero selecciona todo el archivo. Nunca recorta una cantidad excesiva."""
+        texto = str(valor).strip()
+        try:
+            if not texto.isdecimal():
+                raise ValueError
+            cantidad = int(texto)
+        except ValueError:
+            raise AvisoUsuario('Escribe un número entero mayor o igual a 0. Usa 0 para migrar todas las fichas.') from None
+        if total == 0:
+            raise AvisoUsuario('El archivo no contiene fichas para migrar.')
+        if total is not None and cantidad > total:
+            if total == 1:
+                raise AvisoUsuario('El archivo contiene una sola ficha. Escribe 1 o 0 para migrarla.')
+            raise AvisoUsuario(
+                f'El archivo contiene {total:,} fichas. Escribe una cantidad entre 1 y {total:,} '
+                'o escribe 0 para migrarlas todas.'
+            )
+        return cantidad
+
     def _iniciar_migracion(self):
         """Verifica los requisitos y prepara los datos de entrada del lote."""
         if not self._sesion_valida():
@@ -2665,11 +2690,11 @@ class MigracionApp:
             messagebox.showerror('Destino no válido', 'Revisa los datos del destino en Conexión.'
                                  if self._administra_destino() else 'Pide a Administración que revise la conexión.')
             return
-        limite_str = self.var_limite.get().strip()
-        if not limite_str.isdecimal():
-            messagebox.showerror('Cantidad no válida', 'Escribe una cantidad sin decimales, mayor o igual a 0. Usa 0 para migrar todas las fichas.')
+        try:
+            limite = self._validar_cantidad_fichas(self.var_limite.get(), self._total_access)
+        except AvisoUsuario as exc:
+            messagebox.showerror('Cantidad no válida', str(exc))
             return
-        limite = int(limite_str)
         try:
             coleccion = self._coleccion_validada()
         except ValueError as exc:
@@ -2754,8 +2779,12 @@ class MigracionApp:
             if self._detencion_solicitada.is_set():
                 self._publicar_ui(self._fallo_preparacion, None)
                 return
-            if not total:
-                raise ValueError('El respaldo no contiene fichas para migrar.')
+            # Repetir la comprobación con el conteo actual antes de crear el lote.
+            try:
+                limite = self._validar_cantidad_fichas(limite, total)
+            except AvisoUsuario as exc:
+                self._publicar_ui(self._fallo_preparacion, exc)
+                return
             huella_fuente = huella_respaldo(path)
             if self._firma_access(path) != firma:
                 raise ValueError('El archivo cambió mientras se verificaba su contenido.')
@@ -2770,7 +2799,7 @@ class MigracionApp:
                 saltar = True
             else:
                 lote = self.historial_lotes.recibir(path, total, incremental=True, coleccion=coleccion)
-            objetivo = min(total, limite) if limite else total
+            objetivo = limite or total
             self.historial_lotes.actualizar(
                 lote.id, estado='en_proceso', etapa='conexion', total_objetivo=objetivo,
                 destino=destino, usuario=usuario, iniciado_en=ahora(), omitir_existentes=saltar,
@@ -2798,7 +2827,7 @@ class MigracionApp:
         self._finalizar_migracion()
         if mensaje:
             self.lbl_estado.config(text='No se pudo preparar la migración.')
-            self.log('[ERROR] Preparación: ' + mensaje)
+            self.log('[ERROR] Preparación: ' + str(mensaje))
             messagebox.showerror('No se pudo preparar el lote', mensaje_error(mensaje, 'No se pudo iniciar la migración. Revisa el respaldo y la conexión antes de volver a intentarlo.'))
         else:
             self.lbl_estado.config(text='Preparación detenida.')
