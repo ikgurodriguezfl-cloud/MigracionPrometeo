@@ -1386,9 +1386,13 @@ def area_desplazable(parent, *, dialogo=False):
     """Permite recorrer el contenido sin recortar los controles al cambiar la escala."""
     visor = ttk.Frame(parent, style='App.TFrame')
     visor.pack(fill='both', expand=True)
+    # Al ocultar ambas barras el lienzo no debe encoger el visor a 1x1.
+    if not dialogo:
+        visor.grid_propagate(False)
     visor.rowconfigure(0, weight=1)
     visor.columnconfigure(0, weight=1)
-    lienzo = tk.Canvas(visor, bg=FONDO, highlightthickness=0, width=1, height=1)
+    lienzo = tk.Canvas(visor, bg=FONDO, highlightthickness=0, width=2, height=2)
+    parent.visor_contenido = lienzo
     lienzo.grid(row=0, column=0, sticky='nsew')
     vertical = ttk.Scrollbar(visor, orient='vertical', command=lienzo.yview)
     horizontal = ttk.Scrollbar(visor, orient='horizontal', command=lienzo.xview)
@@ -1428,8 +1432,9 @@ def area_desplazable(parent, *, dialogo=False):
             widget = getattr(widget, 'master', None)
             if widget is None:
                 return
-        mover = lienzo.xview_scroll if evento.state & 1 else lienzo.yview_scroll
-        mover(-1 if evento.delta > 0 else 1, 'units')
+        vista = lienzo.xview if evento.state & 1 else lienzo.yview
+        if vista() != (0.0, 1.0):
+            vista('scroll', -1 if evento.delta > 0 else 1, 'units')
 
     def mostrar_foco(evento):
         campo = evento.widget
@@ -1455,3 +1460,19 @@ def area_desplazable(parent, *, dialogo=False):
         enlace = raiz.bind(evento, accion, add='+')
         visor.bind('<Destroy>', lambda _, e=evento, i=enlace: raiz.unbind(e, i), add='+')
     return contenido
+
+
+def mostrar_seccion(secciones, activa):
+    """Solo la sección visible participa en el cálculo del espacio necesario."""
+    for seccion in secciones:
+        if seccion is not activa:
+            seccion.grid_remove()
+    activa.grid(row=0, column=0, sticky='nsew')
+    activa.tkraise()
+    padre = activa
+    while padre is not None:
+        visor = getattr(padre, 'visor_contenido', None)
+        if visor is not None:
+            visor.xview_moveto(0)
+            visor.yview_moveto(0)
+        padre = padre.master

@@ -27,7 +27,7 @@ from permissions import (
     requerir_permiso, AccesoDenegado, tiene_permiso, motivo_bloqueo_correccion,
 )
 from ui_kit import (
-    area_desplazable,
+    area_desplazable, mostrar_seccion,
     FONDO, SUPERFICIE, SUPERFICIE_ALT, TEXTO, TEXTO_SECUNDARIO,
     TEXTO_MUTADO, TEXTO_INVERSO,
     PRIMARIO, PRIMARIO_HOVER, PRIMARIO_ACTIVO, PRIMARIO_SUAVE,
@@ -231,6 +231,8 @@ class MigracionApp:
 
         self.page_container = ttk.Frame(distribucion, style='App.TFrame')
         self.page_container.pack(fill='both', expand=True)
+        # El área disponible la determina la ventana, incluso al cambiar de página.
+        self.page_container.grid_propagate(False)
         self.page_container.columnconfigure(0, weight=1)
         self.page_container.rowconfigure(0, weight=1)
 
@@ -264,8 +266,6 @@ class MigracionApp:
             self.frame_migracion,
             self.frame_usuarios,
         )
-        for pagina in self.paginas:
-            pagina.grid(row=0, column=0, sticky='nsew')
 
         self._nav_items = {}
         self._nav_indicadores = {}
@@ -292,7 +292,7 @@ class MigracionApp:
                 variable.trace_add('write', self._cambio_configuracion_mysql)
         self.numero_coleccion.trace_add('write', self._cambio_coleccion)
         self.pagina_actual = self.panel_lotes
-        self.panel_lotes.tkraise()
+        mostrar_seccion(self.paginas, self.panel_lotes)
         self._actualizar_navegacion_secuencial()
         self._actualizar_panel()
 
@@ -517,7 +517,7 @@ class MigracionApp:
         if pantalla is self.frame_conexion:
             self._cargar_coleccion()
         self.pagina_actual = pantalla
-        pantalla.tkraise()
+        mostrar_seccion(self.paginas, pantalla)
         self._actualizar_navegacion_secuencial()
 
     def _pagina_autorizada(self, pantalla):
@@ -585,7 +585,7 @@ class MigracionApp:
                 else self.panel_lotes
             )
             self.pagina_actual = actual
-            actual.tkraise()
+            mostrar_seccion(self.paginas, actual)
 
         for pantalla, boton in self._nav_items.items():
             seleccionada = pantalla == actual

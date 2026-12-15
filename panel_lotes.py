@@ -35,7 +35,7 @@ from informe_revision import generar_html, generar_pdf
 from mensajes_revision import mensaje_actual, observacion_guardada, texto_revision
 from lotes import ESTADOS, ETAPAS, lotes_de_ejemplo
 from ui_kit import (
-    area_desplazable,
+    area_desplazable, mostrar_seccion,
     FONDO, SUPERFICIE, SUPERFICIE_ALT, TEXTO, TEXTO_SECUNDARIO, TEXTO_MUTADO, TEXTO_INVERSO,
     PRIMARIO, PRIMARIO_HOVER, PRIMARIO_SUAVE, TEXTO_PRIMARIO,
     TEXTO_PRIMARIO_HOVER, FONDO_SELECCION, TEXTO_SELECCION,
@@ -1604,7 +1604,7 @@ class PanelLotes(ttk.Frame):
         if pagina not in self._historial_paginas:
             raise ValueError(f'Vista de historial no reconocida: {pagina}')
         self._historial_pagina_actual = pagina
-        self._historial_paginas[pagina].tkraise()
+        mostrar_seccion(self._historial_paginas.values(), self._historial_paginas[pagina])
         self._notificar_ruta()
 
     def _volver_a_historial(self):
@@ -1615,7 +1615,7 @@ class PanelLotes(ttk.Frame):
         if clave not in self._detalle_vistas:
             raise ValueError(f'Vista de detalle no reconocida: {clave}')
         self._detalle_actual = clave
-        self._detalle_vistas[clave].tkraise()
+        mostrar_seccion(self._detalle_vistas.values(), self._detalle_vistas[clave])
         if clave == 'incidencias':
             self._consultar_bloqueos_anteriores()
         for nombre, boton in self._detalle_botones.items():
@@ -1655,7 +1655,7 @@ class PanelLotes(ttk.Frame):
         if clave not in self._vistas_contenido:
             raise ValueError(f'Vista de panel no reconocida: {clave}')
         self._vista_actual = clave
-        self._vistas_contenido[clave].tkraise()
+        mostrar_seccion(self._vistas_contenido.values(), self._vistas_contenido[clave])
         for nombre, (boton, indicador, simbolo) in self._vistas_botones.items():
             seleccionada = nombre == clave
             fondo = PRIMARIO if seleccionada else SUPERFICIE

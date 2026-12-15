@@ -1365,8 +1365,7 @@ class InterfazSprint2Tests(unittest.TestCase):
                 self.assertFalse(hasattr(app, 'notebook'))
                 self.assertEqual(app.pagina_actual, app.panel_lotes)
                 self.assertFalse(hasattr(app, 'ubicacion_actual'))
-                for pagina in app.paginas:
-                    self.assertEqual(pagina.winfo_manager(), 'grid')
+                self.assertEqual(app.page_container.grid_slaves(), [app.panel_lotes])
                 self.assertEqual(app._nav_items[app.frame_conexion].cget('state'), 'normal')
                 self.assertEqual(app._nav_items[app.frame_config].cget('state'), 'normal')
                 self.assertEqual(app._nav_items[app.frame_migracion].cget('state'), 'normal')

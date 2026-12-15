@@ -81,9 +81,22 @@ class ColeccionesRevisionTests(unittest.TestCase):
         raiz.attributes('-alpha', 0)
         raiz.deiconify()
         raiz.geometry('800x480')
-        for pagina in app.paginas:
-            pagina.tkraise()
+        for pagina in (*app.paginas, app.panel_lotes, app.frame_conexion):
+            app._nav_items[pagina].invoke()
+            raiz.update()
+            self.assertIs(app.pagina_actual, pagina)
+            self.assertEqual(app.page_container.grid_slaves(), [pagina])
+            visor = pagina.visor_contenido
+            self.assertTrue(visor.winfo_ismapped())
+            self.assertEqual(visor.xview()[0], 0)
+            self.assertEqual(visor.yview()[0], 0)
             comprobar(raiz, pagina)
+        raiz.geometry('1366x680')
+        raiz.update()
+        visor = app.frame_conexion.visor_contenido
+        self.assertTrue(app.btn_revisar_access.winfo_ismapped())
+        self.assertGreaterEqual(visor.winfo_width(), visor.master.winfo_width() - 30)
+        self.assertGreaterEqual(visor.winfo_height(), visor.master.winfo_height() - 30)
         abrir_selector_contraste(raiz)
         dialogo = next(w for w in raiz.winfo_children() if isinstance(w, tk.Toplevel))
         dialogo.geometry('420x300')
