@@ -27,6 +27,7 @@ from permissions import (
     requerir_permiso, AccesoDenegado, tiene_permiso, motivo_bloqueo_correccion,
 )
 from ui_kit import (
+    area_desplazable,
     FONDO, SUPERFICIE, SUPERFICIE_ALT, TEXTO, TEXTO_SECUNDARIO,
     TEXTO_MUTADO, TEXTO_INVERSO,
     PRIMARIO, PRIMARIO_HOVER, PRIMARIO_ACTIVO, PRIMARIO_SUAVE,
@@ -103,7 +104,7 @@ class MigracionApp:
         ancho = min(1480, self.root.winfo_screenwidth() - 48)
         alto = min(940, self.root.winfo_screenheight() - 72)
         self.root.geometry(f'{ancho}x{alto}')
-        self.root.minsize(min(1040, ancho), min(680, alto))
+        self.root.minsize(min(800, ancho), min(480, alto))
         self.root.configure(background=self.COLORES['fondo'])
 
         self.config_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json')
@@ -164,8 +165,7 @@ class MigracionApp:
         """Construye las pantallas y registra la navegación principal."""
         self._estilos_interfaz()
 
-        distribucion = ttk.Frame(self.root, style='App.TFrame')
-        distribucion.pack(fill='both', expand=True)
+        distribucion = area_desplazable(self.root)
 
         encabezado = tk.Frame(
             distribucion, bg=NOCHE, padx=ESPACIO_L, pady=ESPACIO_S,
@@ -705,7 +705,7 @@ class MigracionApp:
 
     def _crear_pestana_conexion(self):
         """Presenta la selección de Access, la colección y el destino autorizado."""
-        f = self.frame_conexion
+        f = area_desplazable(self.frame_conexion)
         f.configure(padding=(ESPACIO_L, ESPACIO_M, ESPACIO_L, ESPACIO_XL))
         self._encabezado_pagina(
             f, 'Conecta tus datos', icono='connect',
@@ -904,7 +904,7 @@ class MigracionApp:
 
     def _crear_pestana_migracion(self):
         """Prepara la ejecución, su progreso y el resumen del lote."""
-        f = self.frame_migracion
+        f = area_desplazable(self.frame_migracion)
         f.configure(padding=(ESPACIO_L, ESPACIO_M, ESPACIO_L, ESPACIO_XL))
         self._encabezado_pagina(
             f, 'Inicia la migración', icono='play',
@@ -1167,39 +1167,7 @@ class MigracionApp:
         # Reserva la fila de acciones antes de repartir el alto entre los campos.
         acciones = ttk.Frame(pagina, style='App.TFrame')
         acciones.pack(side='bottom', fill='x', pady=(ESPACIO_M, 0))
-        visor = ttk.Frame(pagina, style='App.TFrame')
-        visor.pack(fill='both', expand=True)
-        visor.rowconfigure(0, weight=1)
-        visor.columnconfigure(0, weight=1)
-        lienzo = tk.Canvas(visor, bg=FONDO, highlightthickness=0, width=1, height=1)
-        lienzo.grid(row=0, column=0, sticky='nsew')
-        vertical = ttk.Scrollbar(visor, orient='vertical', command=lienzo.yview)
-        horizontal = ttk.Scrollbar(visor, orient='horizontal', command=lienzo.xview)
-        lienzo.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
-        f = ttk.Frame(lienzo, style='App.TFrame')
-        ventana = lienzo.create_window(0, 0, anchor='nw', window=f)
-
-        def ajustar_formulario(_evento):
-            ancho, alto = visor.winfo_width(), visor.winfo_height()
-            minimo, altura = f.winfo_reqwidth(), f.winfo_reqheight()
-            usar_vertical = altura > alto
-            usar_horizontal = minimo > ancho - (vertical.winfo_reqwidth() if usar_vertical else 0)
-            if usar_horizontal:
-                usar_vertical = altura > alto - horizontal.winfo_reqheight()
-                horizontal.grid(row=1, column=0, sticky='ew')
-            else:
-                horizontal.grid_remove()
-            if usar_vertical:
-                vertical.grid(row=0, column=1, sticky='ns')
-                ancho -= vertical.winfo_reqwidth()
-            else:
-                vertical.grid_remove()
-            ancho = max(minimo, ancho)
-            lienzo.itemconfigure(ventana, width=ancho)
-            lienzo.configure(scrollregion=(0, 0, ancho, altura))
-
-        visor.bind('<Configure>', ajustar_formulario)
-        f.bind('<Configure>', ajustar_formulario)
+        f = area_desplazable(pagina)
         self._encabezado_pagina(
             f, 'Prepara los datos', icono='settings',
         )
@@ -1988,7 +1956,7 @@ class MigracionApp:
 
     def _crear_pestana_usuarios(self):
         """Construye el registro de cuentas y la asignación de colecciones."""
-        f = self.frame_usuarios
+        f = area_desplazable(self.frame_usuarios)
         f.configure(padding=(ESPACIO_L, ESPACIO_M, ESPACIO_L, ESPACIO_XL))
         self._encabezado_pagina(
             f, 'Gestión de usuarios', icono='users',

@@ -761,7 +761,6 @@ def abrir_selector_contraste(parent):
     ventana = tk.Toplevel(parent)
     ventana.title('Contraste y lectura')
     ventana.transient(parent.winfo_toplevel())
-    ventana.resizable(False, False)
     ventana.configure(background=SUPERFICIE)
     ventana.grab_set()
 
@@ -812,7 +811,7 @@ def abrir_selector_contraste(parent):
     )
 
     marco = ttk.Frame(
-        ventana, padding=(ESPACIO_L, ESPACIO_M),
+        area_desplazable(ventana, dialogo=True), padding=(ESPACIO_L, ESPACIO_M),
         style='ContrasteDialog.TFrame',
     )
     marco.pack(fill='both', expand=True)
@@ -1381,3 +1380,78 @@ COLORES_ESTADO_LOTE = {
     'con_incidencias': {'texto': ADVERTENCIA, 'fondo': ADVERTENCIA_SUAVE},
     'detenido': {'texto': ERROR, 'fondo': ERROR_SUAVE},
 }
+
+
+def area_desplazable(parent, *, dialogo=False):
+    """Permite recorrer el contenido sin recortar los controles al cambiar la escala."""
+    visor = ttk.Frame(parent, style='App.TFrame')
+    visor.pack(fill='both', expand=True)
+    visor.rowconfigure(0, weight=1)
+    visor.columnconfigure(0, weight=1)
+    lienzo = tk.Canvas(visor, bg=FONDO, highlightthickness=0, width=1, height=1)
+    lienzo.grid(row=0, column=0, sticky='nsew')
+    vertical = ttk.Scrollbar(visor, orient='vertical', command=lienzo.yview)
+    horizontal = ttk.Scrollbar(visor, orient='horizontal', command=lienzo.xview)
+    lienzo.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+    f = ttk.Frame(lienzo, style='App.TFrame')
+    lienzo.create_window(0, 0, anchor='nw', window=f)
+
+    contenido = ttk.Frame(f, style='App.TFrame')
+    contenido.grid(row=0, column=0, sticky='nsew')
+
+    def ajustar(_evento):
+        ancho, alto = visor.winfo_width(), visor.winfo_height()
+        minimo, altura = contenido.winfo_reqwidth(), contenido.winfo_reqheight()
+        if dialogo:
+            lienzo.configure(width=min(minimo, visor.winfo_screenwidth() - 80),
+                             height=min(altura, visor.winfo_screenheight() - 140))
+        # Una barra puede reducir el espacio disponible para el otro eje.
+        if minimo > ancho - (vertical.winfo_reqwidth() if altura > alto else 0):
+            horizontal.grid(row=1, column=0, sticky='ew')
+            alto -= horizontal.winfo_reqheight()
+        else:
+            horizontal.grid_remove()
+        if altura > alto:
+            vertical.grid(row=0, column=1, sticky='ns')
+            ancho -= vertical.winfo_reqwidth()
+        else:
+            vertical.grid_remove()
+        f.columnconfigure(0, minsize=max(1, ancho))
+        f.rowconfigure(0, minsize=max(1, alto))
+        lienzo.configure(scrollregion=(0, 0, max(minimo, ancho), max(altura, alto)))
+
+    def recorrer(evento):
+        widget = evento.widget
+        while widget is not contenido:
+            if isinstance(widget, (tk.Text, tk.Listbox, ttk.Treeview, ttk.Combobox, tk.Canvas)):
+                return
+            widget = getattr(widget, 'master', None)
+            if widget is None:
+                return
+        mover = lienzo.xview_scroll if evento.state & 1 else lienzo.yview_scroll
+        mover(-1 if evento.delta > 0 else 1, 'units')
+
+    def mostrar_foco(evento):
+        campo = evento.widget
+        if not str(campo).startswith(str(contenido) + '.'):
+            return
+        for eje in ('x', 'y'):
+            horizontal = eje == 'x'
+            inicio = (campo.winfo_rootx() - lienzo.winfo_rootx() if horizontal
+                      else campo.winfo_rooty() - lienzo.winfo_rooty())
+            largo = campo.winfo_width() if horizontal else campo.winfo_height()
+            visible = lienzo.winfo_width() if horizontal else lienzo.winfo_height()
+            if largo <= visible and (inicio < 0 or inicio + largo > visible):
+                salto = inicio - (visible - largo) / 2
+                if horizontal:
+                    lienzo.xview_moveto((lienzo.canvasx(0) + salto) / f.winfo_width())
+                else:
+                    lienzo.yview_moveto((lienzo.canvasy(0) + salto) / f.winfo_height())
+
+    visor.bind('<Configure>', ajustar)
+    contenido.bind('<Configure>', ajustar)
+    raiz = visor.winfo_toplevel()
+    for evento, accion in (('<MouseWheel>', recorrer), ('<FocusIn>', mostrar_foco)):
+        enlace = raiz.bind(evento, accion, add='+')
+        visor.bind('<Destroy>', lambda _, e=evento, i=enlace: raiz.unbind(e, i), add='+')
+    return contenido

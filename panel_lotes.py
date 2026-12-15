@@ -35,6 +35,7 @@ from informe_revision import generar_html, generar_pdf
 from mensajes_revision import mensaje_actual, observacion_guardada, texto_revision
 from lotes import ESTADOS, ETAPAS, lotes_de_ejemplo
 from ui_kit import (
+    area_desplazable,
     FONDO, SUPERFICIE, SUPERFICIE_ALT, TEXTO, TEXTO_SECUNDARIO, TEXTO_MUTADO, TEXTO_INVERSO,
     PRIMARIO, PRIMARIO_HOVER, PRIMARIO_SUAVE, TEXTO_PRIMARIO,
     TEXTO_PRIMARIO_HOVER, FONDO_SELECCION, TEXTO_SELECCION,
@@ -1016,11 +1017,12 @@ class PanelLotes(ttk.Frame):
 
     def _crear(self):
         """Construye el panel de lotes y sus vistas."""
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(4, weight=1)
+        pagina = area_desplazable(self)
+        pagina.columnconfigure(0, weight=1)
+        pagina.rowconfigure(4, weight=1)
 
         # ---------- Cabecera ----------
-        cabecera = tarjeta(self, padding=(ESPACIO_M, ESPACIO_M))
+        cabecera = tarjeta(pagina, padding=(ESPACIO_M, ESPACIO_M))
         cabecera.grid(row=0, column=0, sticky='ew', pady=(0, ESPACIO_S))
         self._cabecera_panel = cabecera
         cabecera.columnconfigure(1, weight=1)
@@ -1048,7 +1050,7 @@ class PanelLotes(ttk.Frame):
         self.btn_nueva_migracion.pack(side='left')
 
         self._flow_panel = tarjeta(
-            self, padding=(ESPACIO_M, ESPACIO_M),
+            pagina, padding=(ESPACIO_M, ESPACIO_M),
         )
         self._flow_panel.grid(
             row=1, column=0, sticky='ew', pady=(0, ESPACIO_S),
@@ -1084,7 +1086,7 @@ class PanelLotes(ttk.Frame):
             ).grid(row=1, column=1, sticky='w', pady=(ESPACIO_XS, 0))
 
         self.aviso = ttk.Label(
-            self, text='Selecciona un lote para ver su estado y las acciones disponibles.',
+            pagina, text='Selecciona un lote para ver su estado y las acciones disponibles.',
             style='DemoNotice.TLabel',
         )
         self.aviso.grid(row=2, column=0, sticky='ew', pady=(0, ESPACIO_M))
@@ -1093,7 +1095,7 @@ class PanelLotes(ttk.Frame):
         # ---------- Navegación de contenido ----------
         self._vistas_contenido = {}
         self._vistas_botones = {}
-        navegacion = tk.Frame(self, bg=FONDO)
+        navegacion = tk.Frame(pagina, bg=FONDO)
         navegacion.grid(row=3, column=0, sticky='ew', pady=(0, ESPACIO_M))
         self._navegacion_panel = navegacion
         for clave, etiqueta, icono in (
@@ -1124,7 +1126,7 @@ class PanelLotes(ttk.Frame):
             self._vistas_contenido[clave] = None
             self._vistas_botones[clave] = (boton, indicador, simbolo)
 
-        area_vistas = ttk.Frame(self, style='Panel.TFrame')
+        area_vistas = ttk.Frame(pagina, style='Panel.TFrame')
         area_vistas.grid(row=4, column=0, sticky='nsew')
         area_vistas.columnconfigure(0, weight=1)
         area_vistas.rowconfigure(0, weight=1)
@@ -1976,9 +1978,8 @@ class PanelLotes(ttk.Frame):
         ventana = tk.Toplevel(self.winfo_toplevel())
         ventana.title('Descargar reporte mensual')
         ventana.transient(self.winfo_toplevel())
-        ventana.resizable(False, False)
         contenido = ttk.Frame(
-            ventana, style='Tarjeta.TFrame',
+            area_desplazable(ventana, dialogo=True), style='Tarjeta.TFrame',
             padding=(ESPACIO_L, ESPACIO_M),
         )
         contenido.pack(fill='both', expand=True)

@@ -5,6 +5,7 @@ from tkinter import ttk
 from auth import AuthenticationService
 
 from ui_kit import (
+    area_desplazable,
     FONDO, SUPERFICIE, TEXTO, TEXTO_SECUNDARIO, TEXTO_INVERSO,
     BORDE, BORDE_ENFOQUE, PRIMARIO, PRIMARIO_SUAVE, TEXTO_PRIMARIO,
     ERROR, ADVERTENCIA, NOCHE, TEXTO_SOBRE_NOCHE,
@@ -32,7 +33,7 @@ class LoginScreen:
         ancho = min(960, self.root.winfo_screenwidth() - 48)
         alto = min(680, self.root.winfo_screenheight() - 72)
         self.root.geometry(f'{ancho}x{alto}')
-        self.root.minsize(min(800, ancho), min(620, alto))
+        self.root.minsize(min(800, ancho), min(480, alto))
         self.root.resizable(True, True)
         self.root.configure(background=LOGIN_FONDO)
 
@@ -81,7 +82,7 @@ class LoginScreen:
 
     def _crear_interfaz(self):
         """Construye y organiza los controles de inicio de sesión."""
-        contenedor = tk.Frame(self.root, bg=LOGIN_FONDO)
+        contenedor = tk.Frame(area_desplazable(self.root), bg=LOGIN_FONDO)
         contenedor.pack(fill='both', expand=True)
         contenedor.grid_columnconfigure(0, weight=1, minsize=320)
         contenedor.grid_columnconfigure(1, weight=2, minsize=520)
@@ -153,15 +154,10 @@ class LoginScreen:
             borderwidth=0,
         ).pack(side='left')
 
-        area_formulario = ttk.Frame(acceso, style='LoginSurface.TFrame')
-        area_formulario.grid(row=1, column=0, sticky='nsew')
-
         formulario = ttk.Frame(
             acceso, style='LoginCard.TFrame', padding=(ESPACIO_XL, ESPACIO_XL),
         )
-        formulario.place(
-            in_=area_formulario, relx=0.5, rely=0.5, anchor='center',
-        )
+        formulario.grid(row=1, column=0)
         formulario.columnconfigure(0, weight=1)
 
         encabezado = ttk.Frame(formulario, style='LoginCard.TFrame')

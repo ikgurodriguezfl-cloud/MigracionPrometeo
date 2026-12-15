@@ -49,6 +49,47 @@ class ColeccionesRevisionTests(unittest.TestCase):
         app.config_path = str(self.base / 'config.json')
         return app
 
+    def test_pantallas_pequenas_permiten_alcanzar_el_final(self):
+        from login_screen import LoginScreen
+        from ui_kit import abrir_selector_contraste
+
+        def comprobar(raiz, pagina):
+            raiz.update()
+            visor = next(w for w in widgets(pagina)
+                         if isinstance(w, tk.Canvas) and w.cget('scrollregion'))
+            marco = visor.winfo_children()[0]
+            visor.xview_moveto(1)
+            visor.yview_moveto(1)
+            raiz.update()
+            self.assertLessEqual(marco.winfo_width(), visor.canvasx(visor.winfo_width()) + 1)
+            self.assertLessEqual(marco.winfo_height(), visor.canvasy(visor.winfo_height()) + 1)
+            for boton in widgets(pagina):
+                if isinstance(boton, ttk.Button) and boton.winfo_ismapped():
+                    self.assertGreaterEqual(boton.winfo_width(), boton.winfo_reqwidth() - 1)
+                    self.assertGreaterEqual(boton.winfo_height(), boton.winfo_reqheight() - 1)
+
+        login = tk.Tk()
+        try:
+            login.attributes('-alpha', 0)
+            LoginScreen(login, self.auth, lambda *_: None)
+            login.geometry('800x480')
+            comprobar(login, login)
+        finally:
+            login.destroy()
+        app = self.aplicacion()
+        raiz = app.root
+        raiz.attributes('-alpha', 0)
+        raiz.deiconify()
+        raiz.geometry('800x480')
+        for pagina in app.paginas:
+            pagina.tkraise()
+            comprobar(raiz, pagina)
+        abrir_selector_contraste(raiz)
+        dialogo = next(w for w in raiz.winfo_children() if isinstance(w, tk.Toplevel))
+        dialogo.geometry('420x300')
+        comprobar(raiz, dialogo)
+        dialogo.destroy()
+
     def test_administracion_usuarios_anteriores_y_configuracion_por_sesion(self):
         with self.assertRaisesRegex(ValueError, 'ya está registrado'):
             self.auth.guardar_coleccion(self.admin, '14')
