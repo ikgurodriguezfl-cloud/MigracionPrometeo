@@ -15,7 +15,7 @@ from typing import Optional, Dict, Any, List
 
 from auth import AuthenticationService
 from avisos import AvisoUsuario, comprobar_propuestas_resueltas, mensaje_error
-from informe_revision import descargar_pdf, generar_pdf
+from informe_revision import VERSION_CONSTANCIA, descargar_pdf, estado_final, generar_pdf
 from access_reader import AccessReader, huella_respaldo
 from marc_converter import MarcConverter
 from validacion_marc import ERROR as ERROR_MARC, Incidencia, estado_ficha, cargar_framework, inspeccionar_copias, validar_ficha
@@ -1424,7 +1424,16 @@ class MigracionApp:
             raise AvisoUsuario('Inicia sesión para descargar la constancia.')
         requerir_permiso(self.perfil_usuario, 'exportar_historial')
         lote = self._obtener_lote_visible(identificador, resumen=True)
-        return descargar_pdf(lote, self.historial_lotes.leer_constancia(lote))
+        pdf = self.historial_lotes.leer_constancia(lote)
+        # Reemitir solo las constancias antiguas afectadas, sin alterar el original.
+        if VERSION_CONSTANCIA.encode('ascii') not in pdf:
+            archivo, revision = self.historial_lotes.obtener_informe(identificador)
+            if (revision and archivo.revision_confirmada_en == lote.revision_confirmada_en
+                    and estado_final(archivo, revision) != ESTADOS[archivo.estado]):
+                copia = BytesIO()
+                generar_pdf(copia, archivo, revision)
+                pdf = copia.getvalue()
+        return descargar_pdf(lote, pdf)
 
     def _coleccion_validada(self):
         """Comprueba que la selección de colección corresponda a la sesión."""

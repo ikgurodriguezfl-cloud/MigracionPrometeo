@@ -24,7 +24,30 @@ def _imagen_incrustada(nombre):
     return f'data:image/png;base64,{contenido}'
 
 
-def datos_informe(lote, filas, traza_completa):
+VERSION_CONSTANCIA = 'NexoMARC-Revision-2'
+
+
+def estado_final(lote, revision):
+    """Usa la revisión completa sin modificar el resultado histórico de la carga."""
+    original = ESTADOS[lote.estado]
+    if (not revision or not lote.revision_confirmada_en
+            or lote.estado not in ('concluido', 'con_incidencias')):
+        return original
+    fichas = revision['fichas']
+    if (lote.errores or lote.pendientes or not lote.correctos
+            or any(i['referencia'] == 'Ejecución' for i in lote.incidencias)
+            or len(fichas) != lote.correctos
+            or set(fichas) != {str(n) for n in lote.fichas_correctas}):
+        return ESTADOS['con_incidencias']
+    estados = {f['estado'] for f in fichas.values()}
+    if estados == {'Válida'}:
+        return ESTADOS['concluido']
+    if estados <= {'Válida', 'Con advertencias'}:
+        return 'Con advertencias'
+    return ESTADOS['con_incidencias']
+
+
+def datos_informe(lote, filas, traza_completa, revision=None):
     """Resume los resultados del lote para los informes de revisión."""
     limite_aplicado = (
         'Todas las fichas disponibles'
@@ -50,8 +73,8 @@ def datos_informe(lote, filas, traza_completa):
         ('Folio del lote', lote.id),
         ('Número de colección', lote.numero_coleccion or 'Sin registrar en este lote'),
         ('Tipo de operación', 'Reprocesamiento' if lote.lote_origen else 'Migración'),
-        ('Estado', ESTADOS[lote.estado]),
-        ('Etapa', ETAPAS[lote.etapa]),
+        ('Estado', estado_final(lote, revision)),
+        ('Etapa', 'Revisión confirmada' if revision and lote.revision_confirmada_en else ETAPAS[lote.etapa]),
         ('Responsable de la migración', lote.usuario or 'Sin registrar'),
         ('Inicio de ejecución', lote.iniciado_en or 'Sin registrar'),
         ('Creación del lote', lote.creado_en),
@@ -85,7 +108,7 @@ def datos_informe(lote, filas, traza_completa):
 
 def secciones(lote, filas, traza, revision):
     """Organiza la información del lote y la evidencia aprobada para el informe."""
-    identificacion, metricas = datos_informe(lote, filas, traza)
+    identificacion, metricas = datos_informe(lote, filas, traza, revision)
     yield '1. Identificación del proceso', ('Dato', 'Valor'), identificacion
     yield '2. Resumen de resultados', ('Indicador', 'Cantidad'), metricas
     yield '3. Registro cronológico de actividad', ('Fecha y hora', 'Evento'), [
@@ -133,7 +156,7 @@ def secciones_para_imprimir(lote, filas, traza, revision):
     """Agrupa la validación, las correcciones y las observaciones confirmadas."""
     yield 'Datos del lote', (), [
         ('Archivo de origen', os.path.basename(lote.fuente)),
-        ('Estado', ESTADOS[lote.estado]),
+        ('Estado', estado_final(lote, revision)),
         ('Responsable de la migración', lote.usuario or 'Sin registrar'),
         ('Revisión confirmada por', lote.revision_confirmada_por or 'Pendiente'),
         ('Fecha de confirmación', lote.revision_confirmada_en or 'Pendiente'),
@@ -284,7 +307,8 @@ def generar_pdf(destino, lote, revision):
     emitida = fecha_institucional(datetime.now().astimezone().isoformat())
     titulo = 'CONSTANCIA DE MIGRACIÓN DE REGISTROS BIBLIOGRÁFICOS'
     doc = SimpleDocTemplate(destino, pagesize=letter, leftMargin=19*mm, rightMargin=19*mm,
-                            topMargin=16*mm, bottomMargin=19*mm, title=titulo, author='NexoMARC')
+                            topMargin=16*mm, bottomMargin=19*mm, title=titulo, author='NexoMARC',
+                            subject=VERSION_CONSTANCIA)
     ancho = doc.width - 12
     guinda = colors.HexColor('#701b38')
     borde = colors.HexColor('#cfc7c9')
@@ -309,7 +333,7 @@ def generar_pdf(destino, lote, revision):
 
     campos = [
         ('Número de colección', lote.numero_coleccion, 'Folio del lote', lote.id),
-        ('Archivo de origen', os.path.basename(lote.fuente), 'Estado final', ESTADOS[lote.estado]),
+        ('Archivo de origen', os.path.basename(lote.fuente), 'Estado final', estado_final(lote, revision)),
         ('Responsable de la migración', lote.usuario, 'Responsable de la revisión', lote.revision_confirmada_por),
         ('Ejecución de la migración', fecha_institucional(lote.iniciado_en),
          'Confirmación de la revisión', fecha_institucional(lote.revision_confirmada_en)),

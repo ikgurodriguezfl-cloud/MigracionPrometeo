@@ -182,6 +182,39 @@ class ColeccionesRevisionTests(unittest.TestCase):
         self.assertIn('Título de prueba 500', anexo)
         self.assertIn('Otro motivo 500', anexo)
 
+    def test_estado_final_distingue_avisos_de_migracion_y_revision(self):
+        from informe_revision import estado_final, VERSION_CONSTANCIA
+        app = self.aplicacion()
+        coleccion = self.auth.coleccion_conexion(self.admin, numero='14')
+        lote = self.historial.recibir('muestra.mdb', 1, coleccion=coleccion, incremental=True)
+        fila = dict(id=1, estado='Convertida', referencia='Ficha 1', titulo='Prueba', motivos=['Aviso'])
+        self.historial.actualizar(lote.id, estado='con_incidencias', etapa='revision', correctos=1,
+                                  filas=[fila], destino=app._destino_actual(),
+                                  incidencias=[dict(referencia='Ficha 1 · 008', mensaje='Aviso')])
+        revision = dict(fichas={'1': dict(estado='Válida', incidencias=[])},
+                        correcciones=[], observaciones=[])
+        lote, _ = self.historial.confirmar_revision(lote.id, 'revisora', revision)
+        self.historial.archivar_constancia(lote, b'PDF anterior')
+        with patch('informe_revision.carpeta_descargas', return_value=self.base):
+            ruta = app._descargar_constancia(lote.id)
+        pdf = PdfReader(ruta)
+        self.assertEqual(pdf.metadata.subject, VERSION_CONSTANCIA)
+        self.assertIn(VERSION_CONSTANCIA.encode(), ruta.read_bytes())
+        texto = pdf.pages[0].extract_text()
+        self.assertIn('Concluido', texto)
+        self.assertIn('Válidas: 1', texto)
+        self.assertNotIn('Con incidencias', texto)
+        self.assertEqual(self.historial.leer_constancia(lote), b'PDF anterior')
+        self.assertEqual(lote.estado, 'con_incidencias')
+        for estado, esperado in [('Con errores', 'Con incidencias'), ('Con advertencias', 'Con advertencias')]:
+            revision['fichas']['1']['estado'] = estado
+            self.assertEqual(estado_final(lote, revision), esperado)
+        revision['fichas']['1']['estado'] = 'Válida'
+        lote.total_objetivo = lote.total_recibidos = 2
+        self.assertEqual(estado_final(lote, revision), 'Con incidencias')
+        lote.errores = 1
+        self.assertEqual(estado_final(lote, revision), 'Con incidencias')
+
     def test_informe_congelado_sobrevive_renumeracion_y_cambio_de_asignacion(self):
         coleccion = self.auth.coleccion_conexion(self.admin, numero='14')
         for incremental in (False, True):
