@@ -1382,6 +1382,60 @@ COLORES_ESTADO_LOTE = {
 }
 
 
+def _mover_rueda(evento):
+    """Recorre primero el control bajo el puntero y luego la página visible."""
+    if not evento.delta:
+        return
+    widget = evento.widget
+    raiz = widget.winfo_toplevel()
+    if evento.time:
+        try:
+            puntero = raiz.winfo_containing(evento.x_root, evento.y_root)
+        except KeyError:  # Lista desplegable nativa de Tk.
+            return
+        if puntero is not None and puntero.winfo_toplevel() is raiz:
+            widget = puntero
+    horizontal = bool(evento.state & 1)
+    pasos = max(1, abs(evento.delta) // 120) * (-1 if evento.delta > 0 else 1)
+
+    def desplazar(control, cantidad):
+        vista = control.xview if horizontal else control.yview
+        antes = vista()
+        if not antes or (antes[0] <= 0 if pasos < 0 else antes[1] >= 1):
+            return False
+        vista('scroll', pasos * cantidad, 'units')
+        return vista() != antes
+
+    if isinstance(widget, (tk.Text, tk.Listbox, ttk.Treeview)):
+        if desplazar(widget, 3):
+            return 'break'
+    # La cabecera, iconos y márgenes también desplazan la página activa.
+    for lienzo in reversed(raiz._visores_rueda):
+        if lienzo.winfo_ismapped() and desplazar(lienzo, 1):
+            break
+    return 'break'
+
+
+def _activar_rueda(raiz, lienzo):
+    """Intercepta la rueda antes de que Tk la consuma o cambie una selección."""
+    if not hasattr(raiz, '_visores_rueda'):
+        raiz._visores_rueda = []
+
+        def conectar(evento):
+            control = evento.widget
+            if isinstance(control, tk.Misc) and not getattr(control, '_rueda_activa', False):
+                control.bind('<MouseWheel>', _mover_rueda, add='+')
+                control._rueda_activa = True
+
+        raiz.bind('<Map>', conectar, add='+')
+        # La ventana puede estar visible al pasar del acceso al panel.
+        if raiz.winfo_ismapped():
+            raiz.bind('<MouseWheel>', _mover_rueda, add='+')
+            raiz._rueda_activa = True
+    raiz._visores_rueda.append(lienzo)
+    lienzo.bind('<Destroy>', lambda _: raiz._visores_rueda.remove(lienzo), add='+')
+
+
 def area_desplazable(parent, *, dialogo=False):
     """Permite recorrer el contenido sin recortar los controles al cambiar la escala."""
     visor = ttk.Frame(parent, style='App.TFrame')
@@ -1424,18 +1478,6 @@ def area_desplazable(parent, *, dialogo=False):
         f.rowconfigure(0, minsize=max(1, alto))
         lienzo.configure(scrollregion=(0, 0, max(minimo, ancho), max(altura, alto)))
 
-    def recorrer(evento):
-        widget = evento.widget
-        while widget is not contenido:
-            if isinstance(widget, (tk.Text, tk.Listbox, ttk.Treeview, ttk.Combobox, tk.Canvas)):
-                return
-            widget = getattr(widget, 'master', None)
-            if widget is None:
-                return
-        vista = lienzo.xview if evento.state & 1 else lienzo.yview
-        if vista() != (0.0, 1.0):
-            vista('scroll', -1 if evento.delta > 0 else 1, 'units')
-
     def mostrar_foco(evento):
         campo = evento.widget
         if not str(campo).startswith(str(contenido) + '.'):
@@ -1456,9 +1498,9 @@ def area_desplazable(parent, *, dialogo=False):
     visor.bind('<Configure>', ajustar)
     contenido.bind('<Configure>', ajustar)
     raiz = visor.winfo_toplevel()
-    for evento, accion in (('<MouseWheel>', recorrer), ('<FocusIn>', mostrar_foco)):
-        enlace = raiz.bind(evento, accion, add='+')
-        visor.bind('<Destroy>', lambda _, e=evento, i=enlace: raiz.unbind(e, i), add='+')
+    _activar_rueda(raiz, lienzo)
+    enlace = raiz.bind('<FocusIn>', mostrar_foco, add='+')
+    visor.bind('<Destroy>', lambda _: raiz.unbind('<FocusIn>', enlace), add='+')
     return contenido
 
 

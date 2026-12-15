@@ -10,9 +10,27 @@ from login_screen import LoginScreen
 from gui_app import MigracionApp
 
 
+def crear_ventana():
+    """Identifica NexoMARC en Windows y comparte el icono con los diálogos."""
+    if sys.platform == 'win32':
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('NexoMARC.Escritorio')
+    root = tk.Tk()
+    if sys.platform == 'win32':
+        icono = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'assets', 'NexoMARC.ico')
+        try:
+            root.iconbitmap(default=icono)
+            root.iconbitmap(icono)
+        except tk.TclError:
+            # Una instalación sin el recurso debe permitir iniciar sesión.
+            import logging
+            logging.warning('No se pudo cargar el icono de NexoMARC.')
+    return root
+
+
 def main():
     """Prepara la autenticación e inicia el ciclo de eventos de Tkinter."""
-    root = tk.Tk()
+    root = crear_ventana()
     auth_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'auth.db')
     auth_service = AuthenticationService(auth_path)
     admin_password = os.environ.get('PROMETEO_ADMIN_PASSWORD')

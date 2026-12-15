@@ -2713,7 +2713,8 @@ class PanelLotes(ttk.Frame):
         lista_registros = ttk.Treeview(
             listado, columns=('ficha', 'estado'),
             show='headings', selectmode='browse', style='Lotes.Treeview',
-            height=18,
+            # La lista se expande con la ventana sin empujar la paginación fuera.
+            height=6,
         )
         for columna, titulo, ancho in (
             ('ficha', 'Ficha', 120),
@@ -2758,7 +2759,7 @@ class PanelLotes(ttk.Frame):
         tab_issues = ttk.Frame(vistas_detalle, padding=8)
         tab_issues.columnconfigure(0, weight=1)
         tab_issues.rowconfigure(0, weight=1)
-        texto_issues = tk.Text(tab_issues, wrap='word', font=(FUENTE, TAM_CUERPO), padx=8, pady=8)
+        texto_issues = tk.Text(tab_issues, height=5, wrap='word', font=(FUENTE, TAM_CUERPO), padx=8, pady=8)
         texto_issues.grid(row=0, column=0, sticky='nsew')
         scroll_issues = ttk.Scrollbar(tab_issues, command=texto_issues.yview)
         scroll_issues.grid(row=0, column=1, sticky='ns')
@@ -2774,7 +2775,7 @@ class PanelLotes(ttk.Frame):
 
         tabla_campos = ttk.Treeview(
             marco_campos, columns=('etiqueta', 'indicadores', 'contenido'),
-            show='headings', style='Lotes.Treeview', height=24,
+            show='headings', style='Lotes.Treeview', height=5,
         )
         for columna, titulo, ancho in (
             ('etiqueta', 'Campo', 75),
@@ -2812,7 +2813,7 @@ class PanelLotes(ttk.Frame):
             ('signatura', 'Signatura'),
         )
         tabla_ejemplares = ttk.Treeview(
-            marco_ejemplares, columns=('dato', 'valor'),
+            marco_ejemplares, columns=('dato', 'valor'), height=5,
             show='tree headings', style='Lotes.Treeview',
         )
         lbl_estado_ejemplares = ttk.Label(
@@ -2835,7 +2836,7 @@ class PanelLotes(ttk.Frame):
         tabla_ejemplares.configure(yscrollcommand=scroll_ejemplares.set)
 
         texto_xml = tk.Text(
-            marco_xml, wrap='none', font=('Consolas', 10),
+            marco_xml, height=5, wrap='none', font=('Consolas', 10),
             background=FONDO_CAMPO_TEXTO, foreground=TEXTO,
             insertbackground=TEXTO_PRIMARIO, relief='flat',
             padx=10, pady=8,

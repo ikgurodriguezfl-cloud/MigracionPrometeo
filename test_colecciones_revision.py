@@ -103,6 +103,61 @@ class ColeccionesRevisionTests(unittest.TestCase):
         comprobar(raiz, dialogo)
         dialogo.destroy()
 
+    def test_rueda_en_revision_alcanza_ultima_ficha_y_fin_de_pagina(self):
+        app = self.aplicacion()
+        raiz = app.root
+        raiz.attributes('-alpha', 0)
+        raiz.deiconify()
+        raiz.geometry('900x500')
+        raiz.update()
+        panel = app.panel_lotes
+        visor = panel.visor_contenido
+
+        def rueda(control, delta=-120, veces=1):
+            for _ in range(veces):
+                control.event_generate('<MouseWheel>', delta=delta, x=2, y=2)
+            raiz.update()
+
+        for control in (app.nav_container, panel.resumen, visor):
+            visor.yview_moveto(0)
+            rueda(control)
+            self.assertGreater(visor.yview()[0], 0)
+
+        lote = Lote('PRUEBA', 'muestra.mdb', 50, 50, correctos=50, estado='concluido')
+        panel.lote_actual = Mock(return_value=lote)
+        panel.politica = Mock(return_value={'revision': True})
+        panel.revisar = Mock(return_value=[
+            dict(copias(ficha(), i), id_control=str(i), estado='Convertida', ejemplares=[])
+            for i in range(1, 51)
+        ])
+        with patch.object(raiz, 'winfo_viewable', return_value=False):
+            panel._revisar()
+        raiz.update()
+        pagina = panel._historial_paginas['revision']
+        lista = next(w for w in widgets(pagina)
+                     if isinstance(w, ttk.Treeview) and 'ficha' in w['columns'])
+        filtro = next(w for w in widgets(pagina) if isinstance(w, ttk.Combobox))
+        seleccion = filtro.get()
+        rueda(filtro)
+        self.assertEqual(filtro.get(), seleccion)
+        self.assertGreater(visor.yview()[0], 0)
+        visor.yview_moveto(0)
+        rueda(lista)
+        self.assertGreater(lista.yview()[0], 0)
+        self.assertEqual(visor.yview()[0], 0)
+        rueda(lista, veces=40)
+        self.assertEqual(lista.yview()[1], 1)
+        self.assertEqual(visor.yview()[1], 1)
+        self.assertTrue(lista.bbox(lista.get_children()[-1]))
+        ultimo = next(w for w in widgets(pagina)
+                      if isinstance(w, ttk.Button) and 'Ir a ficha' in w['text'])
+        self.assertTrue(ultimo.winfo_ismapped())
+        self.assertLessEqual(ultimo.winfo_rooty() + ultimo.winfo_height(),
+                             visor.winfo_rooty() + visor.winfo_height())
+        rueda(lista, 120, 40)
+        self.assertEqual(lista.yview()[0], 0)
+        self.assertEqual(visor.yview()[0], 0)
+
     def test_administracion_usuarios_anteriores_y_configuracion_por_sesion(self):
         with self.assertRaisesRegex(ValueError, 'ya está registrado'):
             self.auth.guardar_coleccion(self.admin, '14')
