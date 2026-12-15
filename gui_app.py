@@ -1162,8 +1162,44 @@ class MigracionApp:
 
     def _crear_pestana_config(self):
         """Construye los controles de equivalencias, formato y guardado."""
-        f = self.frame_config
-        f.configure(padding=(ESPACIO_L, ESPACIO_M, ESPACIO_L, ESPACIO_XL))
+        pagina = self.frame_config
+        pagina.configure(padding=(ESPACIO_L, ESPACIO_M, ESPACIO_L, ESPACIO_M))
+        # Reserva la fila de acciones antes de repartir el alto entre los campos.
+        acciones = ttk.Frame(pagina, style='App.TFrame')
+        acciones.pack(side='bottom', fill='x', pady=(ESPACIO_M, 0))
+        visor = ttk.Frame(pagina, style='App.TFrame')
+        visor.pack(fill='both', expand=True)
+        visor.rowconfigure(0, weight=1)
+        visor.columnconfigure(0, weight=1)
+        lienzo = tk.Canvas(visor, bg=FONDO, highlightthickness=0, width=1, height=1)
+        lienzo.grid(row=0, column=0, sticky='nsew')
+        vertical = ttk.Scrollbar(visor, orient='vertical', command=lienzo.yview)
+        horizontal = ttk.Scrollbar(visor, orient='horizontal', command=lienzo.xview)
+        lienzo.configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
+        f = ttk.Frame(lienzo, style='App.TFrame')
+        ventana = lienzo.create_window(0, 0, anchor='nw', window=f)
+
+        def ajustar_formulario(_evento):
+            ancho, alto = visor.winfo_width(), visor.winfo_height()
+            minimo, altura = f.winfo_reqwidth(), f.winfo_reqheight()
+            usar_vertical = altura > alto
+            usar_horizontal = minimo > ancho - (vertical.winfo_reqwidth() if usar_vertical else 0)
+            if usar_horizontal:
+                usar_vertical = altura > alto - horizontal.winfo_reqheight()
+                horizontal.grid(row=1, column=0, sticky='ew')
+            else:
+                horizontal.grid_remove()
+            if usar_vertical:
+                vertical.grid(row=0, column=1, sticky='ns')
+                ancho -= vertical.winfo_reqwidth()
+            else:
+                vertical.grid_remove()
+            ancho = max(minimo, ancho)
+            lienzo.itemconfigure(ventana, width=ancho)
+            lienzo.configure(scrollregion=(0, 0, ancho, altura))
+
+        visor.bind('<Configure>', ajustar_formulario)
+        f.bind('<Configure>', ajustar_formulario)
         self._encabezado_pagina(
             f, 'Prepara los datos', icono='settings',
         )
@@ -1303,8 +1339,6 @@ class MigracionApp:
             command=self._seleccionar_framework,
         ).pack(side='right')
 
-        acciones = ttk.Frame(f, style='App.TFrame')
-        acciones.pack(fill='x', pady=(ESPACIO_M, 0))
         ttk.Button(
             acciones, text='← Volver', style='Quiet.TButton',
             command=lambda: self._navegar(self.frame_conexion),
